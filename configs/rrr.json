@@ -1,0 +1,15 @@
+{
+  "model_type": "rrr",
+  "cache_path": "cache/rrr_baseline",
+  "model_params": {
+    "rank": 10,
+    "alpha": 1.0,
+    "delay": 0
+  },
+  "data_params": {
+    "n_trials": 100,
+    "noise_scale": 0.025,
+    "source_model": "motor_rnn"
+  },
+  "training_params": {}
+}
