@@ -84,3 +84,18 @@ input/message nats, reliance, effectome cosine, silencing) → `phase.json`; `an
 Grids step4 / step4b / step4c. Finding: once messages carry ANY information price they lose to inputs (dedicated
 β_u=β_m=1 fits: reliance ≈0 on evmotor vs 0.62 with free messages). Pricing messages double-counts information the
 source already paid for (MDL: forwarding a deterministic function of the state is free). The β_m axis is the wrong axis.
+
+## Sanity checks (2026-12-21)
+**Self-recovery** (`synth_self.py`: data from the model class itself, lin messages, d16 k2; self_chain / self_nocomm /
+self_common; grids `self`, `self_ic`). With the 3-bin IC window the model fails on its own class (region A keeps a long
+memory of h0; fit A ≈ 0.2). With a 20–60-bin window it recovers it: fits .91/.71/.66, no-comm cannot fake C (.21 vs .66),
+no false links on self_nocomm, silencing gains A→B .41–.46, A→C .54–.57, B→C .69–.73.
+**Baselines** (`baselines.py`: Granger lagged ridge on per-region PCs + VAR rollout): direction found (effectome cos
+.66–.92), silencing poor (.05–.14 on spikes; up to .37 on noise-free rates = sanity check).
+**IC window on the RNNs** (grid `mrnn_ic`): chain/comm results unchanged by 20/60 bins (B→C gain stays .39 →
+a genuine attribution gap, not IC-limited). On mrnn_common a 60-bin window raises fit .08→.50 but the comm model
+then routes the hidden drive through messages: false reliance ≈ 0.47 (no-comm fits .44). The IC window is a real
+trade-off axis (state absorbs slow shared signal → messages distribute it).
+**step4d** (AR(1) tau floor removed): YOTO now matches dedicated anchors on evmotor (reliance .62 vs .63/.64) and all
+four rules pick correct settings there; on the RNNs (inputs inferred) messages stay unused, YOTO fit ~0.1 below
+dedicated, and unused message channels still report ~5 nats/bin (accounting artifact, open).

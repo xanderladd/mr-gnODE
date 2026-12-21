@@ -188,6 +188,13 @@ for d in ["self_chain", "self_nocomm"]:
             SELF_IC.append(dict(data=d, seed=0, label=f"known_ic{ic}{'_nocomm' if nc else ''}",
                                 extra=["--vi", "1", "--ic_bins", ic] + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
 GRIDS["self_ic"] = SELF_IC
+MRNN_IC = []                       # same IC-window test on the hand-built RNNs (known inputs)
+for d in ["mrnn_chain", "mrnn_comm", "mrnn_common"]:
+    for ic in ["20", "60"]:
+        for nc in [False, True]:
+            MRNN_IC.append(dict(data=d, seed=0, label=f"known_ic{ic}{'_nocomm' if nc else ''}",
+                                extra=["--vi", "1", "--ic_bins", ic] + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
+GRIDS["mrnn_ic"] = MRNN_IC
 
 
 def run_name(tag, j):
