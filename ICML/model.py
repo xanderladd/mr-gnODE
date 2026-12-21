@@ -51,10 +51,19 @@ class GMLP(nn.Module):
         return self.out_act(x) if self.out_act is not None else x
 
 
+TAU_MIN = 0.05   # bins. AR(1) time constant tau = TAU_MIN + softplus(raw): a = exp(-1/tau) can reach ~0.
+# (with a floor of 1 bin, a >= e^-1 and an UNUSED channel/input pays >= 0.5 log(1 + a^2) nats per dim per bin:
+#  a factorised posterior cannot match a correlated prior)
+
+
+def ar_coef(tau_raw):
+    return torch.exp(-1.0 / (TAU_MIN + F.softplus(tau_raw)))
+
+
 def ar1_kl(mu, lv, pm, plv, tau_raw):
     """KL( prod_t N(mu_t, e^lv_t) || AR(1) prior ), time on dim -2; prior mean pm, stationary log-var plv,
-    a = exp(-1/(1+softplus(tau_raw))). Returns the sum over time and dims (closed form)."""
-    a = torch.exp(-1.0 / (1.0 + F.softplus(tau_raw)))
+    a = ar_coef(tau_raw). Returns the sum over time and dims (closed form)."""
+    a = ar_coef(tau_raw)
     dm, v = mu - pm, lv.exp()
     lvs = plv + torch.log1p(-a * a)
     k0 = 0.5 * (plv - lv[..., :1, :] + (v[..., :1, :] + dm[..., :1, :] ** 2) / plv.exp() - 1)
@@ -119,7 +128,7 @@ class MRgnODE(nn.Module):
         if msg_prior == "ar1" and msg != "gated":   # same coding scheme as the inferred inputs (fair nats)
             self.m_prior_mu = nn.Parameter(torch.zeros(self.C, 1, 1, comm_dim))
             self.m_prior_lv = nn.Parameter(torch.zeros(self.C, 1, 1, comm_dim))
-            self.m_tau_raw = nn.Parameter(torch.full((self.C, 1, 1, comm_dim), math.log(math.expm1(u_tau - 1.0))))
+            self.m_tau_raw = nn.Parameter(torch.full((self.C, 1, 1, comm_dim), math.log(math.expm1(u_tau - TAU_MIN))))
             # learned channel noise (log-variance) per channel/dim, like the inputs' posterior variance:
             # a nearly noiseless channel is one parameter away; its cost is still charged by the KL
             self.m_lv = nn.Parameter(torch.full((self.C, 1, comm_dim), -2.0))
@@ -141,7 +150,7 @@ class MRgnODE(nn.Module):
             self.u_prior_mu = nn.Parameter(torch.zeros(R, 1, 1, u_inf))
             self.u_prior_lv = nn.Parameter(torch.zeros(R, 1, 1, u_inf))
             if u_prior == "ar1":   # LFADS-style AR(1) prior: u_t = a u_{t-1} + N(0, s^2(1-a^2)), tau = 1 + softplus (bins)
-                self.u_tau_raw = nn.Parameter(torch.full((R, 1, 1, u_inf), math.log(math.expm1(u_tau - 1.0))))
+                self.u_tau_raw = nn.Parameter(torch.full((R, 1, 1, u_inf), math.log(math.expm1(u_tau - TAU_MIN))))
         if vi and likelihood == "gaussian":
             self.obs_logvar = nn.Parameter(torch.full((R, self.nmax), -4.0))   # per-neuron noise variance
 
@@ -172,7 +181,7 @@ class MRgnODE(nn.Module):
                 umu, ulv = z[..., :self.u_inf], z[..., self.u_inf:].clamp(-8, 4)
                 pm, plv = self.u_prior_mu, self.u_prior_lv
                 if self.u_prior == "ar1":   # closed-form KL(prod_t q(u_t) || AR(1) Markov prior)
-                    a = torch.exp(-1.0 / (1.0 + torch.nn.functional.softplus(self.u_tau_raw)))
+                    a = ar_coef(self.u_tau_raw)
                     dm, v = umu - pm, ulv.exp()
                     lvs = plv + torch.log1p(-a * a)                        # log innovation variance
                     k0 = 0.5 * (plv - ulv[:, :, :1] + (v[:, :, :1] + dm[:, :, :1] ** 2) / plv.exp() - 1)
@@ -185,7 +194,7 @@ class MRgnODE(nn.Module):
                 if self.u_cut is not None:   # forecast: after u_cut only the prior's prediction (no data after u_cut)
                     tt = torch.arange(T, device=us.device)
                     steps = (tt - self.u_cut).clamp_min(0).float()[None, None, :, None]
-                    ar = torch.exp(-1.0 / (1.0 + F.softplus(self.u_tau_raw))) if self.u_prior == "ar1" else torch.zeros_like(pm)
+                    ar = ar_coef(self.u_tau_raw) if self.u_prior == "ar1" else torch.zeros_like(pm)
                     pred = pm + ar ** steps * (us[:, :, self.u_cut:self.u_cut + 1] - pm)
                     us = torch.where((tt > self.u_cut)[None, None, :, None], pred, us)
                 U = torch.cat([U, us.permute(2, 0, 1, 3)], -1)                # [T,R,B,U_task+u_inf]

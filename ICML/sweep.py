@@ -159,6 +159,36 @@ for d in ["evmotor", "mrnn_chain", "mrnn_common"]:   # anchors: dedicated fits a
                                    "--epochs", "400", "--patience", "100"] + RUNG3["L1_lin"]))
 GRIDS["step4c"] = S4C
 
+S4D = []                           # step 4d: AR(1) tau may -> 0 (no KL floor for unused dims); cheaper messages;
+YB = U + ["--no_task_inp", "--u_prior", "ar1", "--msg_prior", "ar1", "--epochs", "400", "--patience", "100"] + RUNG3["L1_lin"]
+for d in ["evmotor", "mrnn_chain", "mrnn_common"]:   # anchors = dedicated fits at two grid prices
+    for nc in [False, True]:
+        for s in [0, 1]:
+            S4D.append(dict(data=d, seed=s, label=f"yoto{'_nocomm' if nc else ''}",
+                            extra=YB + ["--yoto", "1", "--lbu=-0.5,1.5", "--lbm=-4,1"] + (["--no-comm"] if nc else [])))
+    for bu in ["1", "10"]:
+        for s in [0, 1]:
+            S4D.append(dict(data=d, seed=s, label=f"fixed_bu{bu}_bm0.0316", extra=YB + ["--beta_u", bu, "--msg_ib", "0.0316"]))
+GRIDS["step4d"] = S4D
+
+
+SELF = []                          # self-recovery: data from the model class itself (synth_self.py)
+for d in ["self_chain", "self_nocomm", "self_common"]:
+    for nc in [False, True]:
+        for s in [0, 1]:
+            SELF.append(dict(data=d, seed=s, label=f"known{'_nocomm' if nc else ''}",
+                             extra=["--vi", "1"] + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
+            SELF.append(dict(data=d, seed=s, label=f"inferred{'_nocomm' if nc else ''}",
+                             extra=U + ["--no_task_inp", "--u_prior", "ar1"] + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
+GRIDS["self"] = SELF
+SELF_IC = []                       # self-recovery with longer initial-state encoder windows (known inputs)
+for d in ["self_chain", "self_nocomm"]:
+    for ic in ["20", "60"]:
+        for nc in [False, True]:
+            SELF_IC.append(dict(data=d, seed=0, label=f"known_ic{ic}{'_nocomm' if nc else ''}",
+                                extra=["--vi", "1", "--ic_bins", ic] + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
+GRIDS["self_ic"] = SELF_IC
+
 
 def run_name(tag, j):
     if "label" in j:
@@ -203,3 +233,4 @@ if __name__ == "__main__":
                 print(f"[{done}/{len(jobs)}] {status} {nm} ({(time.time()-ts)/60:.1f}m) | elapsed {el/60:.0f}m ETA {eta:.0f}m"
                       f"\n    {last[0] if last else ''}", flush=True)
     print("SWEEP DONE", flush=True)
+
