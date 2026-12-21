@@ -106,6 +106,19 @@ for d in ["evmotor", "mrnn_chain"]:  # D: acausal (bidirectional) input encoder
                            extra=U + ["--no_task_inp", "--u_enc", "bidir"] + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
 GRIDS["step3"] = S3
 
+S3B = []                           # step 3b: AR(1) input prior vs iid, beta_u sweep; known inputs withheld, L1
+for d in ["evmotor", "mrnn_chain", "mrnn_common"]:
+    for lab, ex in [("iid_bu1", ["--beta_u", "1"])] + [(f"ar1_bu{b}", ["--u_prior", "ar1", "--beta_u", b]) for b in ["0.3", "1", "3"]]:
+        for nc in [False, True]:
+            for s in [0, 1]:
+                S3B.append(dict(data=d, seed=s, label=f"{lab}{'_nocomm' if nc else ''}",
+                                extra=U + ["--no_task_inp"] + ex + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
+for nc in [False, True]:           # bidirectional encoder with the AR(1) prior
+    for s in [0, 1]:
+        S3B.append(dict(data="mrnn_chain", seed=s, label=f"ar1_bu1_bidir{'_nocomm' if nc else ''}",
+                        extra=U + ["--no_task_inp", "--u_prior", "ar1", "--u_enc", "bidir"] + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
+GRIDS["step3b"] = S3B
+
 
 def run_name(tag, j):
     if "label" in j:

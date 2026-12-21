@@ -56,3 +56,14 @@ gives useful inputs — β_u=1 closes them (≈0.008 nats/bin), β_u=0.1 overfit
 whole model. With task inputs withheld, comm reliance falls 0.8→0.1 and silencing gains to ≈0.05 because the
 source region itself is unmodelled. Known+inferred ≈ step 2 (inputs stay closed); the hidden common drive still
 produces false reliance (≈0.1).
+
+### Step 3b (AR(1) input prior)
+`--u_prior ar1` (`--u_tau` init, bins): LFADS-style AR(1) prior on each inferred-input dim, closed-form KL against
+the factorised posterior (checked against Monte Carlo). `input_metrics` adds lagged recovery (`*_lag`, u at −2..+4 bins).
+Correction to v1: inferred inputs were NOT closed at β_u=1 (0.4–0.65 nats/bin per region; `test_klu` is per observed
+entry). Grid `step3b` (52 runs); figure `analyze_step3b.py` → `D:/.../runs/step3b_summary.png`. Result: the prior is
+not the bottleneck — lagged own-input recovery is ~0.45 for iid and AR(1) alike, source-region fit stays ~0.38 on
+chain (0.9 with true inputs); β_u=0.3 diverges; the bidirectional encoder helps most (source 0.58, still rising at the
+200-epoch cap). Hidden common drive IS recovered (lagged R² 0.65–0.74) and false reliance drops to ~0.05.
+With inputs inferred, no-comm models fit as well as comm models everywhere (evmotor included); only evmotor's
+input-information cost separates them (no-comm needs ~+1.2 nats/bin).

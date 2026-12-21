@@ -47,6 +47,8 @@ def get_args(argv=None):
     ap.add_argument("--tau_k", type=float, default=0.02, help="initial time constant of the phik message filter (s)")
     ap.add_argument("--u_inf", type=int, default=0, help="inferred input dims per region (step 3; 0 = off)")
     ap.add_argument("--u_enc", default="causal", choices=["causal", "bidir"])
+    ap.add_argument("--u_prior", default="iid", choices=["iid", "ar1"], help="inferred-input prior")
+    ap.add_argument("--u_tau", type=float, default=5.0, help="initial AR(1) prior time constant (bins)")
     ap.add_argument("--beta_u", type=float, default=1.0, help="KL weight of inferred inputs")
     ap.add_argument("--no_task_inp", action="store_true", help="withhold the known external inputs (zeros)")
     ap.add_argument("--pert_train", default="", help="'s:frac': replace frac of TRAIN trials by GT trials with region s "
@@ -139,6 +141,18 @@ def message_metrics(model, obs, inp, held_in, gt_comm, kl_norm):
 
 
 @torch.no_grad()
+def lagged(X, lags=range(-2, 5)):
+    """stack time-shifted copies of X [N,T,p] (u at t+l predicts the true input at t), zero-padded."""
+    out = []
+    for l in lags:
+        Z = np.zeros_like(X)
+        if l >= 0: Z[:, :X.shape[1] - l] = X[:, l:]
+        else: Z[:, -l:] = X[:, :l]
+        out.append(Z)
+    return np.concatenate(out, -1)
+
+
+@torch.no_grad()
 def input_metrics(model, obs, inp, held_in, d, te, kl_norm):
     """recovery (CV ridge R^2) of each region's TRUE external input, and of the hidden common drive if stored,
     from that region's inferred-input posterior mean; inferred-input info (nats/bin) per region."""
@@ -151,8 +165,10 @@ def input_metrics(model, obs, inp, held_in, d, te, kl_norm):
         rec = {}
         if np.abs(true_inp[:, :, r]).sum() > 0:
             rec["own_input"] = ridge_cv_r2(U[:, :, r], true_inp[:, :, r])
+            rec["own_input_lag"] = ridge_cv_r2(lagged(U[:, :, r]), true_inp[:, :, r])
         if "drive" in d:
             rec["common_drive"] = ridge_cv_r2(U[:, :, r], d["drive"][te])
+            rec["common_drive_lag"] = ridge_cv_r2(lagged(U[:, :, r]), d["drive"][te])
         for s_ in range(model.R):                                    # does region r's input carry OTHER regions' inputs?
             if s_ != r and np.abs(true_inp[:, :, s_]).sum() > 0:
                 rec[f"input_of_{s_}"] = ridge_cv_r2(U[:, :, r], true_inp[:, :, s_])
@@ -236,7 +252,7 @@ def main(argv=None):
     model = MRgnODE(obs_dims, inp.shape[-1], mode=a.mode, d=a.d, comm_dim=a.comm_dim, hidden=a.hidden,
                     ic_bins=a.ic_bins, likelihood=lik, use_comm=not a.no_comm,
                     ic_noise=a.ic_noise, enc_drop=a.enc_drop, vi=bool(a.vi),
-                    msg=a.msg, msg_ib=a.msg_ib, tau_k=a.tau_k, u_inf=a.u_inf, u_enc=a.u_enc).to(dev)
+                    msg=a.msg, msg_ib=a.msg_ib, tau_k=a.tau_k, u_inf=a.u_inf, u_enc=a.u_enc, u_prior=a.u_prior, u_tau=a.u_tau).to(dev)
     model.n_samp = a.n_samp
     beta_t = torch.zeros((), device=dev)                    # KL weight, warmed up in place (graph-safe)
     ib_t = torch.zeros((), device=dev)                      # message-info weight, same warm-up

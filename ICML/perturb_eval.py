@@ -26,7 +26,7 @@ def load_run(rd, d):
     m = MRgnODE(obs_dims, d["inp"].shape[-1], mode=a["mode"], d=a["d"], comm_dim=a["comm_dim"], hidden=a["hidden"],
                 ic_bins=a["ic_bins"], likelihood=a["likelihood"], use_comm=not a["no_comm"], vi=bool(a["vi"]),
                 msg=a.get("msg", "gated"), msg_ib=a.get("msg_ib", 0.0), tau_k=a.get("tau_k", 0.02),
-                u_inf=a.get("u_inf", 0), u_enc=a.get("u_enc", "causal")).to(dev)
+                u_inf=a.get("u_inf", 0), u_enc=a.get("u_enc", "causal"), u_prior=a.get("u_prior", "iid"), u_tau=a.get("u_tau", 5.0)).to(dev)
     m.load_state_dict(torch.load(os.path.join(rd, "model.pt"), map_location=dev))
     m.eval(); m.n_samp = a.get("n_samp", 10)
     rng = np.random.default_rng(1234)

@@ -16,6 +16,7 @@ Speed: states are kept group-major [G, B, dim] and every per-region / per-channe
 baddbmm over stacked weights, so a time step is ~25 kernels regardless of the number of regions;
 the readout runs once on the whole trajectory. train.py additionally CUDA-graphs the train step.
 """
+import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -54,11 +55,11 @@ class MRgnODE(nn.Module):
     def __init__(self, obs_dims, u_dim, mode="latent", d=32, comm_dim=32, hidden=32,
                  tau=0.01, tau_comm=0.01, dt=0.01, ic_bins=3, likelihood="gaussian", use_comm=True,
                  ic_noise=0.0, enc_drop=0.0, vi=False, msg="gated", msg_ib=0.0, tau_k=0.02,
-                 u_inf=0, u_enc="causal", u_hidden=64):
+                 u_inf=0, u_enc="causal", u_hidden=64, u_prior="iid", u_tau=5.0):
         super().__init__()
         assert msg in ("gated", "lin", "rate", "phi", "phik")
         self.msg, self.msg_ib = msg, msg_ib
-        self.u_inf, self.u_enc, self.u_task = u_inf, u_enc, u_dim
+        self.u_inf, self.u_enc, self.u_task, self.u_prior = u_inf, u_enc, u_dim, u_prior
         self.ic_noise, self.enc_drop, self.vi = ic_noise, enc_drop, vi
         R = len(obs_dims)
         self.R, self.d, self.k, self.mode, self.ic_bins = R, d, comm_dim, mode, ic_bins
@@ -95,7 +96,6 @@ class MRgnODE(nn.Module):
                 self.phi = GMLP(self.C, [d, H, comm_dim])
             self.U_out = GLinear(self.C, comm_dim, d)
             if msg == "phik":   # stable diagonal LTI filter, a = exp(-dt/tau), tau = 2ms + softplus(.)
-                import math
                 self.k_raw = nn.Parameter(torch.full((self.C, 1, comm_dim), math.log(math.expm1(tau_k - 0.002))))
         self.read = nn.ModuleList([GLinear(R, d, H // 2), GLinear(R, H // 2, self.nmax)])
         if mode == "latent":
@@ -112,6 +112,8 @@ class MRgnODE(nn.Module):
             self.u_out = GLinear(R, u_hidden * (2 if bi else 1), 2 * u_inf)
             self.u_prior_mu = nn.Parameter(torch.zeros(R, 1, 1, u_inf))
             self.u_prior_lv = nn.Parameter(torch.zeros(R, 1, 1, u_inf))
+            if u_prior == "ar1":   # LFADS-style AR(1) prior: u_t = a u_{t-1} + N(0, s^2(1-a^2)), tau = 1 + softplus (bins)
+                self.u_tau_raw = nn.Parameter(torch.full((R, 1, 1, u_inf), math.log(math.expm1(u_tau - 1.0))))
         if vi and likelihood == "gaussian":
             self.obs_logvar = nn.Parameter(torch.full((R, self.nmax), -4.0))   # per-neuron noise variance
 
@@ -134,7 +136,16 @@ class MRgnODE(nn.Module):
                 z = self.u_out(enc.reshape(self.R, B * T, -1)).reshape(self.R, B, T, -1)
                 umu, ulv = z[..., :self.u_inf], z[..., self.u_inf:].clamp(-8, 4)
                 pm, plv = self.u_prior_mu, self.u_prior_lv
-                kl_u = 0.5 * (plv - ulv + (ulv.exp() + (umu - pm) ** 2) / plv.exp() - 1).sum((-1, -2))   # [R,B]
+                if self.u_prior == "ar1":   # closed-form KL(prod_t q(u_t) || AR(1) Markov prior)
+                    a = torch.exp(-1.0 / (1.0 + torch.nn.functional.softplus(self.u_tau_raw)))
+                    dm, v = umu - pm, ulv.exp()
+                    lvs = plv + torch.log1p(-a * a)                        # log innovation variance
+                    k0 = 0.5 * (plv - ulv[:, :, :1] + (v[:, :, :1] + dm[:, :, :1] ** 2) / plv.exp() - 1)
+                    kt = 0.5 * (lvs - ulv[:, :, 1:] + ((dm[:, :, 1:] - a * dm[:, :, :-1]) ** 2
+                                                         + v[:, :, 1:] + a * a * v[:, :, :-1]) / lvs.exp() - 1)
+                    kl_u = k0.sum((-1, -2)) + kt.sum((-1, -2))
+                else:
+                    kl_u = 0.5 * (plv - ulv + (ulv.exp() + (umu - pm) ** 2) / plv.exp() - 1).sum((-1, -2))   # [R,B]
                 us = umu + (0.5 * ulv).exp() * torch.randn_like(umu) if (self.training if sample is None else sample) else umu
                 U = torch.cat([U, us.permute(2, 0, 1, 3)], -1)                # [T,R,B,U_task+u_inf]
             e0 = vis[:, :self.ic_bins].permute(2, 0, 1, 3).reshape(self.R, B, -1)
