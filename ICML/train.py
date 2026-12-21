@@ -51,6 +51,11 @@ def get_args(argv=None):
     ap.add_argument("--u_tau", type=float, default=5.0, help="initial AR(1) prior time constant (bins)")
     ap.add_argument("--cd", type=float, default=0.0, help="coordinated dropout rate: fraction of held-in entries hidden "
                     "from the encoders each step; training loss only on hidden entries + held-out neurons")
+    ap.add_argument("--yoto", type=int, default=0, help="price-conditioned training: per-trial log10 beta_u, log10 "
+                    "beta_m drawn uniformly from --lbu/--lbm and given to the model; one fit covers the price box")
+    ap.add_argument("--msg_prior", default="unit", choices=["unit", "ar1"], help="message info code (ar1 = same as inputs)")
+    ap.add_argument("--lbu", default="-1,1.5", help="log10 beta_u range (yoto)")
+    ap.add_argument("--lbm", default="-2,1.5", help="log10 beta_m range (yoto; message info price)")
     ap.add_argument("--beta_u", type=float, default=1.0, help="KL weight of inferred inputs")
     ap.add_argument("--no_task_inp", action="store_true", help="withhold the known external inputs (zeros)")
     ap.add_argument("--pert_train", default="", help="'s:frac': replace frac of TRAIN trials by GT trials with region s "
@@ -235,7 +240,9 @@ def evaluate(model, obs, clean, inp, held_in, lik, ic_bins):
 
 def main(argv=None):
     a = get_args(argv)
-    name = a.name or (f"{a.tag}_{a.data}_{a.mode}{'_vi' if a.vi else ''}{'' if a.msg == 'gated' else '_' + a.msg}{f'_u{a.u_inf}' if a.u_inf else ''}{f'_cd{a.cd}' if a.cd else ''}{'_nocomm' if a.no_comm else ''}_s{a.seed}"
+    if a.yoto:
+        a.msg_ib, a.beta_u = 1.0, 1.0       # multipliers (warm-up); the per-trial prices come from the box
+    name = a.name or (f"{a.tag}_{a.data}_{a.mode}{'_vi' if a.vi else ''}{'' if a.msg == 'gated' else '_' + a.msg}{f'_u{a.u_inf}' if a.u_inf else ''}{f'_cd{a.cd}' if a.cd else ''}{'_yoto' if a.yoto else ''}{'_nocomm' if a.no_comm else ''}_s{a.seed}"
                       + (f"_n{a.n_train}" if a.n_train else ""))
     out_dir = os.path.join(RUNS, name)
     os.makedirs(out_dir, exist_ok=True)
@@ -254,7 +261,8 @@ def main(argv=None):
     model = MRgnODE(obs_dims, inp.shape[-1], mode=a.mode, d=a.d, comm_dim=a.comm_dim, hidden=a.hidden,
                     ic_bins=a.ic_bins, likelihood=lik, use_comm=not a.no_comm,
                     ic_noise=a.ic_noise, enc_drop=a.enc_drop, vi=bool(a.vi),
-                    msg=a.msg, msg_ib=a.msg_ib, tau_k=a.tau_k, u_inf=a.u_inf, u_enc=a.u_enc, u_prior=a.u_prior, u_tau=a.u_tau).to(dev)
+                    msg=a.msg, msg_ib=a.msg_ib, tau_k=a.tau_k, u_inf=a.u_inf, u_enc=a.u_enc, u_prior=a.u_prior, u_tau=a.u_tau,
+                    price_dim=2 if a.yoto else 0, msg_prior=a.msg_prior).to(dev)
     model.n_samp = a.n_samp
     beta_t = torch.zeros((), device=dev)                    # KL weight, warmed up in place (graph-safe)
     ib_t = torch.zeros((), device=dev)                      # message-info weight, same warm-up
@@ -288,22 +296,31 @@ def main(argv=None):
     bs = min(a.bs, len(tr))
     s_obs, s_inp, s_cm = obs[tr[:bs]].clone(), inp[tr[:bs]].clone(), cm_all[tr[:bs]].clone()   # static graph buffers
 
+    if a.yoto:
+        plo = torch.tensor([float(a.lbu.split(",")[0]), float(a.lbm.split(",")[0])], device=dev)
+        phi_ = torch.tensor([float(a.lbu.split(",")[1]), float(a.lbm.split(",")[1])], device=dev)
+
     def train_step():
+        price, wu, wm = None, 1.0, 1.0
+        if a.yoto:                      # per-trial prices: log10 beta ~ U(box); model sees them scaled to [-1,1]
+            lp = plo + (phi_ - plo) * torch.rand(s_obs.shape[0], 2, device=dev)
+            price = 2 * (lp - plo) / (phi_ - plo) - 1
+            wu, wm = 10 ** lp[:, 0], 10 ** lp[:, 1]
         if a.cd > 0:
             keep = (torch.rand_like(s_obs) >= a.cd).float()
-            o = model(s_obs, s_inp, held_in, s_cm, cd_mask=keep / (1 - a.cd))
+            o = model(s_obs, s_inp, held_in, s_cm, cd_mask=keep / (1 - a.cd), price=price)
             lm = (model.obs_mask - held_in)[None, None] + held_in[None, None] * (1 - keep)
             loss = model.loss(o["y"], s_obs, lm)
         else:
-            o = model(s_obs, s_inp, held_in, s_cm)
+            o = model(s_obs, s_inp, held_in, s_cm, price=price)
             loss = model.loss(o["y"], s_obs)
         if model.vi:
             kl = o["kl"].sum(1).mean() / kl_norm
             loss = loss + beta_t * kl
         if "kl_u" in o:
-            loss = loss + bu_t * o["kl_u"].sum(1).mean() / kl_norm
+            loss = loss + bu_t * (wu * o["kl_u"].sum(1)).mean() / kl_norm
         if "msg_nats" in o:
-            loss = loss + ib_t * o["msg_nats"].sum(1).mean() / kl_norm
+            loss = loss + ib_t * (wm * o["msg_nats"].sum(1)).mean() / kl_norm
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 10.0, foreach=True)
         opt.step()
@@ -344,8 +361,13 @@ def main(argv=None):
             nb += 1
         model.eval()
         with torch.no_grad():
-            vl = model.loss(model(obs[va], inp[va], held_in)["y"], obs[va],
-                            None if a.select == "all" else model.obs_mask - held_in).item()
+            vmask = None if a.select == "all" else model.obs_mask - held_in
+            if a.yoto:   # mean over 5 prices spread over the box (centre + 4 inner corners)
+                vl = float(np.mean([model.loss(model(obs[va], inp[va], held_in, price=torch.tensor(pv, device=dev)[None].expand(len(va), 2))["y"],
+                                               obs[va], vmask).item()
+                                    for pv in [(0., 0.), (-.6, -.6), (-.6, .6), (.6, -.6), (.6, .6)]]))
+            else:
+                vl = model.loss(model(obs[va], inp[va], held_in)["y"], obs[va], vmask).item()
         if vl < plateau - 1e-5:                                       # ReduceLROnPlateau(0.5, patience 15), in place
             plateau, bad = vl, 0
         else:

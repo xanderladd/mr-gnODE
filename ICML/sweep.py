@@ -128,6 +128,37 @@ for d in ["evmotor", "mrnn_chain", "mrnn_common"]:
                                 extra=U + ["--no_task_inp", "--cd", "0.3"] + ex + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
 GRIDS["step3c"] = S3C
 
+S4 = []                            # step 4: price-conditioned (YOTO) fits -> phase diagrams (phase_eval.py)
+for d in ["evmotor", "mrnn_chain", "mrnn_common"]:
+    for nc in [False, True]:
+        for s in [0, 1]:
+            S4.append(dict(data=d, seed=s, label=f"yoto{'_nocomm' if nc else ''}",
+                           extra=U + ["--no_task_inp", "--u_prior", "ar1", "--yoto", "1", "--epochs", "400",
+                                      "--patience", "60"] + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
+GRIDS["step4"] = S4
+
+S4B = []                           # step 4b: messages charged with the same AR(1) code as the inputs; multi-price validation
+for d in ["evmotor", "mrnn_chain", "mrnn_common"]:
+    for nc in [False, True]:
+        for s in [0, 1]:
+            S4B.append(dict(data=d, seed=s, label=f"yoto{'_nocomm' if nc else ''}",
+                            extra=U + ["--no_task_inp", "--u_prior", "ar1", "--yoto", "1", "--msg_prior", "ar1",
+                                       "--epochs", "400", "--patience", "100"] + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
+GRIDS["step4b"] = S4B
+
+S4C = []                           # step 4c: + learned message noise (messages coded exactly like inputs);
+for d in ["evmotor", "mrnn_chain", "mrnn_common"]:   # anchors: dedicated fits at beta_u = beta_m = 1
+    for nc in [False, True]:
+        for s in [0, 1]:
+            S4C.append(dict(data=d, seed=s, label=f"yoto{'_nocomm' if nc else ''}",
+                            extra=U + ["--no_task_inp", "--u_prior", "ar1", "--yoto", "1", "--msg_prior", "ar1",
+                                       "--epochs", "400", "--patience", "100"] + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
+    for s in [0, 1]:
+        S4C.append(dict(data=d, seed=s, label="fixed_bu1_bm1",
+                        extra=U + ["--no_task_inp", "--u_prior", "ar1", "--msg_ib", "1", "--msg_prior", "ar1",
+                                   "--epochs", "400", "--patience", "100"] + RUNG3["L1_lin"]))
+GRIDS["step4c"] = S4C
+
 
 def run_name(tag, j):
     if "label" in j:

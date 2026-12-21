@@ -51,11 +51,23 @@ class GMLP(nn.Module):
         return self.out_act(x) if self.out_act is not None else x
 
 
+def ar1_kl(mu, lv, pm, plv, tau_raw):
+    """KL( prod_t N(mu_t, e^lv_t) || AR(1) prior ), time on dim -2; prior mean pm, stationary log-var plv,
+    a = exp(-1/(1+softplus(tau_raw))). Returns the sum over time and dims (closed form)."""
+    a = torch.exp(-1.0 / (1.0 + F.softplus(tau_raw)))
+    dm, v = mu - pm, lv.exp()
+    lvs = plv + torch.log1p(-a * a)
+    k0 = 0.5 * (plv - lv[..., :1, :] + (v[..., :1, :] + dm[..., :1, :] ** 2) / plv.exp() - 1)
+    kt = 0.5 * (lvs - lv[..., 1:, :] + ((dm[..., 1:, :] - a * dm[..., :-1, :]) ** 2
+                                        + v[..., 1:, :] + a * a * v[..., :-1, :]) / lvs.exp() - 1)
+    return k0.sum((-1, -2)) + kt.sum((-1, -2))
+
+
 class MRgnODE(nn.Module):
     def __init__(self, obs_dims, u_dim, mode="latent", d=32, comm_dim=32, hidden=32,
                  tau=0.01, tau_comm=0.01, dt=0.01, ic_bins=3, likelihood="gaussian", use_comm=True,
                  ic_noise=0.0, enc_drop=0.0, vi=False, msg="gated", msg_ib=0.0, tau_k=0.02,
-                 u_inf=0, u_enc="causal", u_hidden=64, u_prior="iid", u_tau=5.0):
+                 u_inf=0, u_enc="causal", u_hidden=64, u_prior="iid", u_tau=5.0, price_dim=0, msg_prior="unit"):
         super().__init__()
         assert msg in ("gated", "lin", "rate", "phi", "phik")
         self.msg, self.msg_ib = msg, msg_ib
@@ -65,7 +77,13 @@ class MRgnODE(nn.Module):
         self.R, self.d, self.k, self.mode, self.ic_bins = R, d, comm_dim, mode, ic_bins
         self.obs_dims, self.nmax = list(obs_dims), max(obs_dims)
         self.tau, self.tau_comm, self.dt, self.lik, self.use_comm = tau, tau_comm, dt, likelihood, use_comm
-        self.U = self.nmax if mode == "legacy" else u_dim + u_inf
+        self.U = self.nmax if mode == "legacy" else u_dim + u_inf + price_dim
+        # price conditioning (YOTO-style): the information prices (log beta_u, log beta_m), scaled to [-1,1], are given
+        # to the dynamics (constant input channels), the input encoder and a per-channel message gain
+        self.P = price_dim
+        self.msg_prior = msg_prior     # message info cost: "unit" = KL to N(0,1) per bin; "ar1" = learned AR(1) code
+        self.price_default = None      # [P] used when forward gets no price (evaluation at a chosen price)
+        self.u_cut = None              # forecasting: inferred inputs after bin u_cut replaced by the prior prediction
         pairs = [(s, t) for s in range(R) for t in range(R) if s != t]     # same channel order as original
         self.C = len(pairs)
         self.register_buffer("src", torch.tensor([p[0] for p in pairs]))
@@ -98,6 +116,16 @@ class MRgnODE(nn.Module):
             if msg == "phik":   # stable diagonal LTI filter, a = exp(-dt/tau), tau = 2ms + softplus(.)
                 self.k_raw = nn.Parameter(torch.full((self.C, 1, comm_dim), math.log(math.expm1(tau_k - 0.002))))
         self.read = nn.ModuleList([GLinear(R, d, H // 2), GLinear(R, H // 2, self.nmax)])
+        if msg_prior == "ar1" and msg != "gated":   # same coding scheme as the inferred inputs (fair nats)
+            self.m_prior_mu = nn.Parameter(torch.zeros(self.C, 1, 1, comm_dim))
+            self.m_prior_lv = nn.Parameter(torch.zeros(self.C, 1, 1, comm_dim))
+            self.m_tau_raw = nn.Parameter(torch.full((self.C, 1, 1, comm_dim), math.log(math.expm1(u_tau - 1.0))))
+            # learned channel noise (log-variance) per channel/dim, like the inputs' posterior variance:
+            # a nearly noiseless channel is one parameter away; its cost is still charged by the KL
+            self.m_lv = nn.Parameter(torch.full((self.C, 1, comm_dim), -2.0))
+        if price_dim and msg != "gated":
+            self.price_gain = nn.Sequential(nn.Linear(price_dim, 32), nn.Tanh(), nn.Linear(32, 2 * self.C * comm_dim))
+            nn.init.zeros_(self.price_gain[2].weight); nn.init.zeros_(self.price_gain[2].bias)
         if mode == "latent":
             # VI: encoder -> (mu, logvar) of q(h0_r | first ic_bins of region r); learned Gaussian prior per region
             self.enc = GMLP(R, [ic_bins * self.nmax, 64, 2 * d if vi else d])
@@ -108,7 +136,7 @@ class MRgnODE(nn.Module):
             # step 3: inferred inputs u_t^r ~ q(u_t | region r's own held-in data, x_{1:t} (causal) or x_{1:T} (bidir)),
             # learned Gaussian prior per region/dim, KL charged per time step (train.py --beta_u)
             bi = u_enc == "bidir"
-            self.u_rnn = nn.ModuleList(nn.GRU(self.nmax, u_hidden, batch_first=True, bidirectional=bi) for _ in range(R))
+            self.u_rnn = nn.ModuleList(nn.GRU(self.nmax + price_dim, u_hidden, batch_first=True, bidirectional=bi) for _ in range(R))
             self.u_out = GLinear(R, u_hidden * (2 if bi else 1), 2 * u_inf)
             self.u_prior_mu = nn.Parameter(torch.zeros(R, 1, 1, u_inf))
             self.u_prior_lv = nn.Parameter(torch.zeros(R, 1, 1, u_inf))
@@ -117,10 +145,12 @@ class MRgnODE(nn.Module):
         if vi and likelihood == "gaussian":
             self.obs_logvar = nn.Parameter(torch.full((R, self.nmax), -4.0))   # per-neuron noise variance
 
-    def forward(self, obs, inp, held_in=None, cmask=None, return_states=False, sample=None, cd_mask=None):
+    def forward(self, obs, inp, held_in=None, cmask=None, return_states=False, sample=None, cd_mask=None, price=None):
         """obs [B,T,R,nmax] (zero-padded), inp [B,T,R,U_task]; held_in [R,nmax] 0/1 visible neurons;
         cmask [C] multiplies each channel's effect on its target (ablation)."""
         B, T = obs.shape[:2]
+        if self.P and price is None:
+            price = (self.price_default if self.price_default is not None else obs.new_zeros(self.P))[None].expand(B, -1)
         vis = obs * (held_in if held_in is not None else self.obs_mask)[None, None]
         if cd_mask is not None:   # coordinated dropout: encoders see a random subset (rescaled); loss on the rest
             vis = vis * cd_mask
@@ -133,8 +163,11 @@ class MRgnODE(nn.Module):
             h = obs.new_zeros(self.R, B, self.d)
         else:
             U = inp.permute(1, 2, 0, 3)
+            if self.P:
+                U = torch.cat([U, price[None, None].expand(T, self.R, B, self.P)], -1)
             if self.u_inf:
-                enc = torch.stack([self.u_rnn[r](vis[:, :, r])[0] for r in range(self.R)])   # [R,B,T,H]
+                venc = torch.cat([vis, price[:, None, None].expand(B, T, self.R, self.P)], -1) if self.P else vis
+                enc = torch.stack([self.u_rnn[r](venc[:, :, r])[0] for r in range(self.R)])   # [R,B,T,H]
                 z = self.u_out(enc.reshape(self.R, B * T, -1)).reshape(self.R, B, T, -1)
                 umu, ulv = z[..., :self.u_inf], z[..., self.u_inf:].clamp(-8, 4)
                 pm, plv = self.u_prior_mu, self.u_prior_lv
@@ -149,6 +182,12 @@ class MRgnODE(nn.Module):
                 else:
                     kl_u = 0.5 * (plv - ulv + (ulv.exp() + (umu - pm) ** 2) / plv.exp() - 1).sum((-1, -2))   # [R,B]
                 us = umu + (0.5 * ulv).exp() * torch.randn_like(umu) if (self.training if sample is None else sample) else umu
+                if self.u_cut is not None:   # forecast: after u_cut only the prior's prediction (no data after u_cut)
+                    tt = torch.arange(T, device=us.device)
+                    steps = (tt - self.u_cut).clamp_min(0).float()[None, None, :, None]
+                    ar = torch.exp(-1.0 / (1.0 + F.softplus(self.u_tau_raw))) if self.u_prior == "ar1" else torch.zeros_like(pm)
+                    pred = pm + ar ** steps * (us[:, :, self.u_cut:self.u_cut + 1] - pm)
+                    us = torch.where((tt > self.u_cut)[None, None, :, None], pred, us)
                 U = torch.cat([U, us.permute(2, 0, 1, 3)], -1)                # [T,R,B,U_task+u_inf]
             e0 = vis[:, :self.ic_bins].permute(2, 0, 1, 3).reshape(self.R, B, -1)
             if self.training and self.enc_drop > 0:
@@ -174,7 +213,13 @@ class MRgnODE(nn.Module):
         noisy = self.msg != "gated" and self.msg_ib > 0 and (self.training if sample is None else sample)
         if self.msg == "phik":
             a = torch.exp(-self.dt / (0.002 + F.softplus(self.k_raw)))     # [C,1,k] in (0,1)
-        Hs, Ms, Es, msg_cost = [], [], [], 0.0
+        Hs, Ms, Es, msg_cost, PH = [], [], [], 0.0, []
+        pg, mlv = None, None
+        if self.P and self.msg != "gated":       # price -> per-channel message gain (and noise offset for ar1 code)
+            g2 = self.price_gain(price).view(B, 2, self.C, self.k).permute(1, 2, 0, 3)   # [2,C,B,k]
+            pg = g2[0].exp()
+        if self.msg_prior == "ar1" and self.msg != "gated":
+            mlv = (self.m_lv + (g2[1] if self.P else 0.0)).clamp(-8, 4)                 # [C,B or 1,k]
         for t in range(T):
             if self.msg == "gated":
                 e = torch.tanh(torch.baddbmm(c2r_w[0][1], m, c2r_w[0][0]))
@@ -195,12 +240,20 @@ class MRgnODE(nn.Module):
                 m = m + (self.dt / self.tau_comm) * self.cgate(mx) * (self.cflow(mx) - m)
             else:
                 ph = self.phi(mx)                                           # [C,B,k]
+                if pg is not None:
+                    ph = ph * pg
                 if self.msg_ib > 0:      # Gaussian channel, unit noise: info cost 0.5|phi|^2 nats (KL to N(0,1))
-                    msg_cost = msg_cost + 0.5 * (ph ** 2).sum(-1)           # [C,B]
+                    if self.msg_prior == "ar1":
+                        PH.append(ph)
+                    else:
+                        msg_cost = msg_cost + 0.5 * (ph ** 2).sum(-1)       # [C,B]
                     if noisy:
-                        ph = ph + torch.randn_like(ph)
+                        ph = ph + (torch.randn_like(ph) if mlv is None else (0.5 * mlv).exp() * torch.randn_like(ph))
                 m = a * m + (1 - a) * ph if self.msg == "phik" else ph
             Hs.append(h); Ms.append(m); Es.append(e)                        # readout after the update
+        if PH:
+            P_ = torch.stack(PH, 2)                                         # [C,B,T,k] channel means, unit noise
+            msg_cost = ar1_kl(P_, mlv[:, :, None].expand_as(P_), self.m_prior_mu, self.m_prior_lv, self.m_tau_raw)   # [C,B]
         Hst = torch.stack(Hs, 2)                                            # [R,B,T,d]
         z = self.read[1](self.read[0](Hst.reshape(self.R, B * T, self.d)))
         y = z.reshape(self.R, B, T, self.nmax).permute(1, 2, 0, 3)          # [B,T,R,n]

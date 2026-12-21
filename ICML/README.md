@@ -74,3 +74,13 @@ training loss only on the hidden entries + held-out neurons (AutoLFADS-style). G
 shown in `analyze_step3b.py`. Result: small effect — bidir+CD is best so far (chain source fit 0.65, reliance 0.31,
 silence-A→C gain 0.15 vs 0.70 with true inputs); with the iid prior CD shuts the inputs and the fit drops. The
 autoencoding shortcut is not the main cause; how much of its input a region's own spikes reveal is.
+
+## Step 4 (price-conditioned fits → phase diagrams; in progress)
+`--yoto 1` (`--lbu`, `--lbm` log10 ranges): per-trial information prices (β_u inputs, β_m messages) drawn from a box and
+given to the model (constant input channels, input-encoder input, per-channel message gain); validation averages 5
+prices. `--msg_prior ar1`: messages coded like inputs (learned AR(1) prior + learned channel noise; `ar1_kl` helper).
+`phase_eval.py` evaluates one fit on a price grid (fit, co-smoothing, unweighted ELBO, forecasting with inputs cut,
+input/message nats, reliance, effectome cosine, silencing) → `phase.json`; `analyze_step4.py <tag>` → `runs/<tag>_phase.png`.
+Grids step4 / step4b / step4c. Finding: once messages carry ANY information price they lose to inputs (dedicated
+β_u=β_m=1 fits: reliance ≈0 on evmotor vs 0.62 with free messages). Pricing messages double-counts information the
+source already paid for (MDL: forwarding a deterministic function of the state is free). The β_m axis is the wrong axis.
