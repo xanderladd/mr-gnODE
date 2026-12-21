@@ -119,6 +119,15 @@ for nc in [False, True]:           # bidirectional encoder with the AR(1) prior
                         extra=U + ["--no_task_inp", "--u_prior", "ar1", "--u_enc", "bidir"] + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
 GRIDS["step3b"] = S3B
 
+S3C = []                           # step 3c: coordinated dropout (0.3) on the step-3b conditions
+for d in ["evmotor", "mrnn_chain", "mrnn_common"]:
+    for lab, ex in [("iid_bu1", []), ("ar1_bu1", ["--u_prior", "ar1"])] + ([("ar1_bu1_bidir", ["--u_prior", "ar1", "--u_enc", "bidir"])] if d == "mrnn_chain" else []):
+        for nc in [False, True]:
+            for s in [0, 1]:
+                S3C.append(dict(data=d, seed=s, label=f"{lab}_cd{'_nocomm' if nc else ''}",
+                                extra=U + ["--no_task_inp", "--cd", "0.3"] + ex + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
+GRIDS["step3c"] = S3C
+
 
 def run_name(tag, j):
     if "label" in j:

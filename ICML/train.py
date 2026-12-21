@@ -49,6 +49,8 @@ def get_args(argv=None):
     ap.add_argument("--u_enc", default="causal", choices=["causal", "bidir"])
     ap.add_argument("--u_prior", default="iid", choices=["iid", "ar1"], help="inferred-input prior")
     ap.add_argument("--u_tau", type=float, default=5.0, help="initial AR(1) prior time constant (bins)")
+    ap.add_argument("--cd", type=float, default=0.0, help="coordinated dropout rate: fraction of held-in entries hidden "
+                    "from the encoders each step; training loss only on hidden entries + held-out neurons")
     ap.add_argument("--beta_u", type=float, default=1.0, help="KL weight of inferred inputs")
     ap.add_argument("--no_task_inp", action="store_true", help="withhold the known external inputs (zeros)")
     ap.add_argument("--pert_train", default="", help="'s:frac': replace frac of TRAIN trials by GT trials with region s "
@@ -233,7 +235,7 @@ def evaluate(model, obs, clean, inp, held_in, lik, ic_bins):
 
 def main(argv=None):
     a = get_args(argv)
-    name = a.name or (f"{a.tag}_{a.data}_{a.mode}{'_vi' if a.vi else ''}{'' if a.msg == 'gated' else '_' + a.msg}{f'_u{a.u_inf}' if a.u_inf else ''}{'_nocomm' if a.no_comm else ''}_s{a.seed}"
+    name = a.name or (f"{a.tag}_{a.data}_{a.mode}{'_vi' if a.vi else ''}{'' if a.msg == 'gated' else '_' + a.msg}{f'_u{a.u_inf}' if a.u_inf else ''}{f'_cd{a.cd}' if a.cd else ''}{'_nocomm' if a.no_comm else ''}_s{a.seed}"
                       + (f"_n{a.n_train}" if a.n_train else ""))
     out_dir = os.path.join(RUNS, name)
     os.makedirs(out_dir, exist_ok=True)
@@ -287,8 +289,14 @@ def main(argv=None):
     s_obs, s_inp, s_cm = obs[tr[:bs]].clone(), inp[tr[:bs]].clone(), cm_all[tr[:bs]].clone()   # static graph buffers
 
     def train_step():
-        o = model(s_obs, s_inp, held_in, s_cm)
-        loss = model.loss(o["y"], s_obs)
+        if a.cd > 0:
+            keep = (torch.rand_like(s_obs) >= a.cd).float()
+            o = model(s_obs, s_inp, held_in, s_cm, cd_mask=keep / (1 - a.cd))
+            lm = (model.obs_mask - held_in)[None, None] + held_in[None, None] * (1 - keep)
+            loss = model.loss(o["y"], s_obs, lm)
+        else:
+            o = model(s_obs, s_inp, held_in, s_cm)
+            loss = model.loss(o["y"], s_obs)
         if model.vi:
             kl = o["kl"].sum(1).mean() / kl_norm
             loss = loss + beta_t * kl

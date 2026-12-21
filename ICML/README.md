@@ -67,3 +67,10 @@ chain (0.9 with true inputs); β_u=0.3 diverges; the bidirectional encoder helps
 200-epoch cap). Hidden common drive IS recovered (lagged R² 0.65–0.74) and false reliance drops to ~0.05.
 With inputs inferred, no-comm models fit as well as comm models everywhere (evmotor included); only evmotor's
 input-information cost separates them (no-comm needs ~+1.2 nats/bin).
+
+### Step 3c (coordinated dropout)
+`--cd p`: each training step hides a random fraction p of held-in entries from all encoders (rescaled) and computes the
+training loss only on the hidden entries + held-out neurons (AutoLFADS-style). Grid `step3c` (28 runs, p = 0.3);
+shown in `analyze_step3b.py`. Result: small effect — bidir+CD is best so far (chain source fit 0.65, reliance 0.31,
+silence-A→C gain 0.15 vs 0.70 with true inputs); with the iid prior CD shuts the inputs and the fit drops. The
+autoencoding shortcut is not the main cause; how much of its input a region's own spikes reveal is.

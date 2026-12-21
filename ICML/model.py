@@ -117,11 +117,13 @@ class MRgnODE(nn.Module):
         if vi and likelihood == "gaussian":
             self.obs_logvar = nn.Parameter(torch.full((R, self.nmax), -4.0))   # per-neuron noise variance
 
-    def forward(self, obs, inp, held_in=None, cmask=None, return_states=False, sample=None):
+    def forward(self, obs, inp, held_in=None, cmask=None, return_states=False, sample=None, cd_mask=None):
         """obs [B,T,R,nmax] (zero-padded), inp [B,T,R,U_task]; held_in [R,nmax] 0/1 visible neurons;
         cmask [C] multiplies each channel's effect on its target (ablation)."""
         B, T = obs.shape[:2]
         vis = obs * (held_in if held_in is not None else self.obs_mask)[None, None]
+        if cd_mask is not None:   # coordinated dropout: encoders see a random subset (rescaled); loss on the rest
+            vis = vis * cd_mask
         if cmask is None:
             cmask = obs.new_ones(self.C)
         if not self.use_comm:
@@ -220,7 +222,13 @@ class MRgnODE(nn.Module):
         return torch.exp(y.clamp(-10, 8)) if self.lik == "poisson" else y
 
     def loss(self, y, obs, mask=None):
-        msk = (self.obs_mask if mask is None else mask)[None, None]
+        msk = self.obs_mask if mask is None else mask
+        if msk.dim() == 2:
+            msk = msk[None, None]
+            return (self._nll(y, obs) * msk).sum() / (msk.sum() * y.shape[0] * y.shape[1])
+        return (self._nll(y, obs) * msk).sum() / msk.sum().clamp_min(1.0)
+
+    def _nll(self, y, obs):
         if self.lik == "poisson":
             l = torch.exp(y.clamp(-10, 8)) - obs * y
         elif self.vi:
@@ -228,4 +236,4 @@ class MRgnODE(nn.Module):
             l = 0.5 * (lv + (y - obs) ** 2 / lv.exp())
         else:
             l = (y - obs) ** 2
-        return (l * msk).sum() / (msk.sum() * y.shape[0] * y.shape[1])
+        return l
