@@ -23,3 +23,10 @@ ablation at test time, and a model trained without communication.
 
 Speed: batched group-major layout + whole-train-step CUDA graph ≈ 13× faster per epoch than the
 original per-op loop (no Triton on Windows, so no `torch.compile`).
+
+## Step 1 (VI over initial states)
+`--vi 1`: q(h0_r | first `ic_bins` bins of region r) = diagonal Gaussian, learned Gaussian prior per region,
+ELBO with KL warm-up (`--kl_warm`, no checkpoint selection before it ends), learned per-neuron noise for
+Gaussian data, test predictions averaged over `--n_samp` posterior samples; metrics add `kl_nats` and
+`calib`. Grid `step1` (A: VI vs deterministic, B: encoder window 3/10/whole trial, C: beta, D: n_train);
+figure `analyze_step1.py` → `D:/.../runs/step1_summary.png`.

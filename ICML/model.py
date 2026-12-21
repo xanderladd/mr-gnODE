@@ -53,9 +53,9 @@ class GMLP(nn.Module):
 class MRgnODE(nn.Module):
     def __init__(self, obs_dims, u_dim, mode="latent", d=32, comm_dim=32, hidden=32,
                  tau=0.01, tau_comm=0.01, dt=0.01, ic_bins=3, likelihood="gaussian", use_comm=True,
-                 ic_noise=0.0, enc_drop=0.0):
+                 ic_noise=0.0, enc_drop=0.0, vi=False):
         super().__init__()
-        self.ic_noise, self.enc_drop = ic_noise, enc_drop
+        self.ic_noise, self.enc_drop, self.vi = ic_noise, enc_drop, vi
         R = len(obs_dims)
         self.R, self.d, self.k, self.mode, self.ic_bins = R, d, comm_dim, mode, ic_bins
         self.obs_dims, self.nmax = list(obs_dims), max(obs_dims)
@@ -82,9 +82,15 @@ class MRgnODE(nn.Module):
         self.comm_signs = nn.Parameter(torch.ones(self.C))
         self.read = nn.ModuleList([GLinear(R, d, H // 2), GLinear(R, H // 2, self.nmax)])
         if mode == "latent":
-            self.enc = GMLP(R, [ic_bins * self.nmax, 64, d])
+            # VI: encoder -> (mu, logvar) of q(h0_r | first ic_bins of region r); learned Gaussian prior per region
+            self.enc = GMLP(R, [ic_bins * self.nmax, 64, 2 * d if vi else d])
+            if vi:
+                self.prior_mu = nn.Parameter(torch.zeros(R, 1, d))
+                self.prior_logvar = nn.Parameter(torch.zeros(R, 1, d))
+        if vi and likelihood == "gaussian":
+            self.obs_logvar = nn.Parameter(torch.full((R, self.nmax), -4.0))   # per-neuron noise variance
 
-    def forward(self, obs, inp, held_in=None, cmask=None, return_states=False):
+    def forward(self, obs, inp, held_in=None, cmask=None, return_states=False, sample=None):
         """obs [B,T,R,nmax] (zero-padded), inp [B,T,R,U_task]; held_in [R,nmax] 0/1 visible neurons;
         cmask [C] multiplies each channel's effect on its target (ablation)."""
         B, T = obs.shape[:2]
@@ -102,6 +108,15 @@ class MRgnODE(nn.Module):
             if self.training and self.enc_drop > 0:
                 e0 = torch.nn.functional.dropout(e0, self.enc_drop)
             h = self.enc(e0)
+            kl = None
+            if self.vi:
+                mu, lv = h[..., :self.d], h[..., self.d:].clamp(-8, 4)
+                pm, plv = self.prior_mu, self.prior_logvar
+                kl = 0.5 * (plv - lv + (lv.exp() + (mu - pm) ** 2) / plv.exp() - 1).sum(-1)   # [R,B] nats
+                if self.training if sample is None else sample:
+                    h = mu + (0.5 * lv).exp() * torch.randn_like(mu)
+                else:
+                    h = mu
             if self.training and self.ic_noise > 0:          # stand-in for a posterior over h0 (step 1 = proper VI)
                 h = h + self.ic_noise * torch.randn_like(h)
         m = obs.new_zeros(self.C, B, self.k)
@@ -123,6 +138,8 @@ class MRgnODE(nn.Module):
         z = self.read[1](self.read[0](Hst.reshape(self.R, B * T, self.d)))
         y = z.reshape(self.R, B, T, self.nmax).permute(1, 2, 0, 3)          # [B,T,R,n]
         out = dict(y=y)
+        if self.mode == "latent" and self.vi:
+            out["kl"] = kl.transpose(0, 1)                                  # [B,R]
         if return_states:
             out.update(h=Hst.permute(1, 2, 0, 3), m=torch.stack(Ms, 2).permute(1, 2, 0, 3))
         return out
@@ -134,6 +151,9 @@ class MRgnODE(nn.Module):
         msk = (self.obs_mask if mask is None else mask)[None, None]
         if self.lik == "poisson":
             l = torch.exp(y.clamp(-10, 8)) - obs * y
+        elif self.vi:
+            lv = self.obs_logvar[None, None]
+            l = 0.5 * (lv + (y - obs) ** 2 / lv.exp())
         else:
             l = (y - obs) ** 2
         return (l * msk).sum() / (msk.sum() * y.shape[0] * y.shape[1])

@@ -16,12 +16,45 @@ GRIDS = {
 }
 GRIDS["step0"] = GRIDS["step0b"]   # first pass (old defaults: wd 1e-2, no bias init / IC regularization, select=all)
 
+# ---- step 1: variational initial states.  Jobs carry a label + extra train.py args.
+FULL = {"evmotor": 30, "mrnn_comm": 60, "mrnn_nocomm": 60, "mrnn_common": 60}
+S1 = []
+for d in ["evmotor", "mrnn_comm", "mrnn_nocomm", "mrnn_common"]:            # A: VI vs step-0 deterministic
+    for nc in [False, True]:
+        for s in [0, 1, 2]:
+            S1.append(dict(data=d, seed=s, label=f"A_vi{'_nocomm' if nc else ''}",
+                           extra=["--vi", "1"] + (["--no-comm"] if nc else [])))
+for d in ["evmotor", "mrnn_comm"]:                                          # B: encoder window x VI x comm
+    for k in [10, FULL[d]]:
+        for vi in [1, 0]:
+            for nc in [False, True]:
+                for s in [0, 1]:
+                    S1.append(dict(data=d, seed=s, label=f"B_w{k}_{'vi' if vi else 'det'}{'_nocomm' if nc else ''}",
+                                   extra=["--ic_bins", str(k), "--vi", str(vi)] + (["--no-comm"] if nc else [])))
+    for nc in [False, True]:                                                # B: deterministic, 3 bins (w3 VI = A)
+        for s in [0, 1]:
+            S1.append(dict(data=d, seed=s, label=f"B_w3_det{'_nocomm' if nc else ''}",
+                           extra=["--ic_bins", "3", "--vi", "0"] + (["--no-comm"] if nc else [])))
+    for b in [0.3, 3.0]:                                                    # C: beta
+        for s in [0, 1]:
+            S1.append(dict(data=d, seed=s, label=f"C_beta{b}", extra=["--vi", "1", "--beta", str(b)]))
+    for n in [100, 200, 500]:                                               # D: training-set size
+        for vi in [1, 0]:
+            for s in [0, 1]:
+                S1.append(dict(data=d, seed=s, label=f"D_n{n}_{'vi' if vi else 'det'}",
+                               extra=["--vi", str(vi), "--n_train", str(n), "--bs", str(min(64, n // 4))]))
+GRIDS["step1"] = S1
+
 
 def run_name(tag, j):
+    if "label" in j:
+        return f"{tag}_{j['data']}_{j['label']}_s{j['seed']}"
     return f"{tag}_{j['data']}_{j['mode']}{'_nocomm' if j['no_comm'] else ''}_s{j['seed']}"
 
 
 def argv(tag, j):
+    if "label" in j:
+        return ["--name", run_name(tag, j), "--data", j["data"], "--seed", str(j["seed"])] + j["extra"]
     a = ["--tag", tag, "--data", j["data"], "--mode", j["mode"], "--seed", str(j["seed"])]
     return a + (["--no-comm"] if j["no_comm"] else []) + j.get("extra", [])
 

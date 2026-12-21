@@ -35,8 +35,12 @@ def get_args(argv=None):
     ap.add_argument("--heldout", type=float, default=0.2)
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--wd", type=float, default=1e-4)
-    ap.add_argument("--ic_noise", type=float, default=0.3)
-    ap.add_argument("--enc_drop", type=float, default=0.3)
+    ap.add_argument("--ic_noise", type=float, default=None, help="default 0.3 (deterministic) / 0 (VI)")
+    ap.add_argument("--enc_drop", type=float, default=None, help="default 0.3 (deterministic) / 0 (VI)")
+    ap.add_argument("--vi", type=int, default=0, help="variational posterior over initial states + KL")
+    ap.add_argument("--beta", type=float, default=1.0)
+    ap.add_argument("--kl_warm", type=int, default=30, help="epochs of linear KL warm-up; no checkpoint selection before")
+    ap.add_argument("--n_samp", type=int, default=10, help="posterior samples averaged for test predictions")
     ap.add_argument("--select", default="heldout", choices=["all", "heldout"],
                     help="model selection on val loss of all neurons or of held-out neurons only (co-smoothing)")
     ap.add_argument("--init_bias", type=int, default=1, help="init readout bias at log mean count (poisson) / mean")
@@ -47,7 +51,11 @@ def get_args(argv=None):
     ap.add_argument("--no_graph", action="store_true", help="disable CUDA-graph capture of the train step")
     ap.add_argument("--name", default="")
     ap.add_argument("--tag", default="step0")
-    return ap.parse_args(argv)
+    a = ap.parse_args(argv)
+    for k in ("ic_noise", "enc_drop"):
+        if getattr(a, k) is None:
+            setattr(a, k, 0.0 if a.vi else 0.3)
+    return a
 
 
 def pack(d):
@@ -70,8 +78,13 @@ def r2(pred, true, mask):
 
 @torch.no_grad()
 def predict(model, obs, inp, held_in, cmask=None, bs=512):
-    ys = [model(obs[i:i + bs], inp[i:i + bs], held_in, cmask)["y"] for i in range(0, len(obs), bs)]
-    return model.rate(torch.cat(ys)).cpu().numpy()
+    """posterior-predictive mean rate: average over model.n_samp posterior samples (VI) or one pass."""
+    K = getattr(model, "n_samp", 1) if model.vi else 1
+    out = 0
+    for _ in range(K):
+        ys = [model(obs[i:i + bs], inp[i:i + bs], held_in, cmask, sample=K > 1)["y"] for i in range(0, len(obs), bs)]
+        out = out + model.rate(torch.cat(ys))
+    return (out / K).cpu().numpy()
 
 
 def evaluate(model, obs, clean, inp, held_in, lik, ic_bins):
@@ -112,12 +125,27 @@ def evaluate(model, obs, clean, inp, held_in, lik, ic_bins):
         p = predict(model, obs, inp, held_in, torch.zeros(model.C, device=dev))
         abl["all"] = {r: r2(p[:, :, r], cl[:, :, r], model.obs_mask[r].cpu().numpy()) for r in range(R)}
     out["ablate"] = abl
+    if model.vi:
+        with torch.no_grad():
+            kl = model(obs, inp, held_in)["kl"]                       # [B,R] nats, posterior vs learned prior
+        out["kl_nats"] = {r: float(kl[:, r].mean()) for r in range(R)}
+        # calibration: spread of posterior-sample predictions vs actual error, per region
+        with torch.no_grad():
+            S = torch.stack([model.rate(model(obs, inp, held_in, sample=True)["y"]) for _ in range(20)])
+        mean, sd = S.mean(0), S.std(0)
+        err = (mean - clean).abs()
+        out["calib"] = {r: dict(mean_post_sd=float(sd[:, :, r][..., model.obs_mask[r] > 0].mean()),
+                                mean_abs_err=float(err[:, :, r][..., model.obs_mask[r] > 0].mean()),
+                                corr_sd_err=float(np.corrcoef(sd[:, :, r][..., model.obs_mask[r] > 0].flatten().cpu(),
+                                                              err[:, :, r][..., model.obs_mask[r] > 0].flatten().cpu())[0, 1]))
+                        for r in range(R)}
     return out
 
 
 def main(argv=None):
     a = get_args(argv)
-    name = a.name or f"{a.tag}_{a.data}_{a.mode}{'_nocomm' if a.no_comm else ''}_s{a.seed}" + (f"_n{a.n_train}" if a.n_train else "")
+    name = a.name or (f"{a.tag}_{a.data}_{a.mode}{'_vi' if a.vi else ''}{'_nocomm' if a.no_comm else ''}_s{a.seed}"
+                      + (f"_n{a.n_train}" if a.n_train else ""))
     out_dir = os.path.join(RUNS, name)
     os.makedirs(out_dir, exist_ok=True)
     torch.manual_seed(a.seed); np.random.seed(a.seed)
@@ -132,7 +160,10 @@ def main(argv=None):
 
     model = MRgnODE(obs_dims, inp.shape[-1], mode=a.mode, d=a.d, comm_dim=a.comm_dim, hidden=a.hidden,
                     ic_bins=a.ic_bins, likelihood=lik, use_comm=not a.no_comm,
-                    ic_noise=a.ic_noise, enc_drop=a.enc_drop).to(dev)
+                    ic_noise=a.ic_noise, enc_drop=a.enc_drop, vi=bool(a.vi)).to(dev)
+    model.n_samp = a.n_samp
+    beta_t = torch.zeros((), device=dev)                    # KL weight, warmed up in place (graph-safe)
+    kl_norm = obs.shape[1] * sum(obs_dims)                  # ELBO per observed entry, same scale as the NLL
     rng = np.random.default_rng(1234)                      # same held-out neurons for every run
     if a.init_bias:
         with torch.no_grad():
@@ -151,8 +182,11 @@ def main(argv=None):
     s_obs, s_inp = obs[tr[:bs]].clone(), inp[tr[:bs]].clone()       # static buffers for the graph
 
     def train_step():
-        y = model(s_obs, s_inp, held_in)["y"]
-        loss = model.loss(y, s_obs)
+        o = model(s_obs, s_inp, held_in)
+        loss = model.loss(o["y"], s_obs)
+        if model.vi:
+            kl = o["kl"].sum(1).mean() / kl_norm
+            loss = loss + beta_t * kl
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 10.0, foreach=True)
         opt.step()
@@ -177,6 +211,8 @@ def main(argv=None):
     best, best_ep, t0 = 1e9, 0, time.time()
     for ep in range(a.epochs):
         model.train()
+        if a.vi:
+            beta_t.fill_(a.beta * min(1.0, ep / max(1, a.kl_warm)))
         perm = tr[torch.randperm(len(tr), device=dev)]
         tl, nb = torch.zeros((), device=dev), 0
         for i in range(0, len(perm) - bs + 1, bs):                    # fixed-size batches (graph needs static shapes)
@@ -205,7 +241,7 @@ def main(argv=None):
             p = predict(model, obs[va], inp[va], held_in)
             rec["val_r2_clean"] = [r2(p[:, :, r], clean_np[sp["val"]][:, :, r], model.obs_mask[r].cpu().numpy()) for r in range(R)]
         log.write(json.dumps(rec) + "\n"); log.flush()
-        if vl < best - 1e-5:
+        if vl < best - 1e-5 and (not a.vi or ep >= a.kl_warm):   # no selection during KL warm-up
             best, best_ep = vl, ep
             torch.save(model.state_dict(), os.path.join(out_dir, "model.pt"))
         if ep % 20 == 0 or ep == a.epochs - 1:
@@ -213,7 +249,7 @@ def main(argv=None):
             eta = el / (ep + 1) * (min(a.epochs, best_ep + a.patience + 1) - ep - 1)
             print(f"[{name}] ep {ep:4d} train {rec['train']:.5f} val {vl:.5f} best@{best_ep} "
                   f"r2val {[round(x, 3) for x in rec.get('val_r2_clean', [])]} {el/(ep+1):.2f}s/ep ETA<= {eta/60:.1f}m", flush=True)
-        if ep - best_ep > a.patience:
+        if ep - max(best_ep, a.kl_warm if a.vi else 0) > a.patience:
             break
 
     model.load_state_dict(torch.load(os.path.join(out_dir, "model.pt")))
