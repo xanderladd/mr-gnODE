@@ -1,0 +1,139 @@
+"""Vectorized MR-gnODE (same architecture as models/mr_gnode.py), with the step-0 fix.
+
+Architecture kept from the workshop model:
+  region r : dh_r = g_r * (-h_r + f_r([h_r + sum_c sign_c * W_tgt(m_c), u_r])) / tau
+  channel c: dm_c = g_c * (-m_c + f_c([h_src(c), m_c])) / tau_c          (one per directed pair)
+  readout  : y_r = L2(L1(h_r))   (two linear layers, as in the original)
+  Euler, h += dt * dh
+
+mode="legacy" : u_r = region r's OWN observed activity (the workshop setup: the passthrough).
+                h0 = 0 (original used a random xavier draw per batch).
+mode="latent" : u_r = external task input to region r only (zeros if none). The observed activity
+                is never an input. h0_r = Enc_r(first `ic_bins` bins of region r's held-in neurons),
+                m0 = 0. Everything after ic_bins is generated from h0 + task inputs + communication.
+
+Speed: states are kept group-major [G, B, dim] and every per-region / per-channel layer is one
+baddbmm over stacked weights, so a time step is ~25 kernels regardless of the number of regions;
+the readout runs once on the whole trajectory. train.py additionally CUDA-graphs the train step.
+"""
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+class GLinear(nn.Module):
+    """G independent Linear layers in one batched matmul: x [G, B, i] -> [G, B, o]."""
+    def __init__(self, G, i, o, gain=0.5):
+        super().__init__()
+        w = torch.empty(G, i, o)
+        for g in range(G):
+            nn.init.xavier_uniform_(w[g].T, gain=gain)       # same init as original (xavier, gain .5)
+        self.w = nn.Parameter(w)
+        self.b = nn.Parameter(torch.zeros(G, 1, o))
+
+    def forward(self, x, w=None, b=None):
+        return torch.baddbmm(self.b if b is None else b, x, self.w if w is None else w)
+
+
+class GMLP(nn.Module):
+    def __init__(self, G, sizes, out_act=None):
+        super().__init__()
+        self.layers = nn.ModuleList(GLinear(G, sizes[k], sizes[k + 1]) for k in range(len(sizes) - 1))
+        self.out_act = out_act
+
+    def forward(self, x, idx=None):
+        n = len(self.layers)
+        for k, L in enumerate(self.layers):
+            x = L(x) if idx is None else L(x, L.w[idx], L.b[idx])
+            if k < n - 1:
+                x = torch.tanh(x)
+        return self.out_act(x) if self.out_act is not None else x
+
+
+class MRgnODE(nn.Module):
+    def __init__(self, obs_dims, u_dim, mode="latent", d=32, comm_dim=32, hidden=32,
+                 tau=0.01, tau_comm=0.01, dt=0.01, ic_bins=3, likelihood="gaussian", use_comm=True,
+                 ic_noise=0.0, enc_drop=0.0):
+        super().__init__()
+        self.ic_noise, self.enc_drop = ic_noise, enc_drop
+        R = len(obs_dims)
+        self.R, self.d, self.k, self.mode, self.ic_bins = R, d, comm_dim, mode, ic_bins
+        self.obs_dims, self.nmax = list(obs_dims), max(obs_dims)
+        self.tau, self.tau_comm, self.dt, self.lik, self.use_comm = tau, tau_comm, dt, likelihood, use_comm
+        self.U = self.nmax if mode == "legacy" else u_dim
+        pairs = [(s, t) for s in range(R) for t in range(R) if s != t]     # same channel order as original
+        self.C = len(pairs)
+        self.register_buffer("src", torch.tensor([p[0] for p in pairs]))
+        self.register_buffer("tgt", torch.tensor([p[1] for p in pairs]))
+        Tm = torch.zeros(R, self.C)
+        Tm[self.tgt, torch.arange(self.C)] = 1.0
+        self.register_buffer("Tmat", Tm)                                    # target <- channel incidence
+        om = torch.zeros(R, self.nmax)
+        for r, n in enumerate(obs_dims):
+            om[r, :n] = 1
+        self.register_buffer("obs_mask", om)
+
+        H = hidden
+        self.flow = GMLP(R, [d + self.U, H, H, d])
+        self.gate = GMLP(R, [d + self.U, H, d], out_act=torch.sigmoid)
+        self.cflow = GMLP(self.C, [d + comm_dim, H // 2, H // 2, comm_dim])
+        self.cgate = GMLP(self.C, [d + comm_dim, H // 2, comm_dim], out_act=torch.sigmoid)
+        self.c2r = GMLP(R, [comm_dim, d, d])                                # one per TARGET region
+        self.comm_signs = nn.Parameter(torch.ones(self.C))
+        self.read = nn.ModuleList([GLinear(R, d, H // 2), GLinear(R, H // 2, self.nmax)])
+        if mode == "latent":
+            self.enc = GMLP(R, [ic_bins * self.nmax, 64, d])
+
+    def forward(self, obs, inp, held_in=None, cmask=None, return_states=False):
+        """obs [B,T,R,nmax] (zero-padded), inp [B,T,R,U_task]; held_in [R,nmax] 0/1 visible neurons;
+        cmask [C] multiplies each channel's effect on its target (ablation)."""
+        B, T = obs.shape[:2]
+        vis = obs * (held_in if held_in is not None else self.obs_mask)[None, None]
+        if cmask is None:
+            cmask = obs.new_ones(self.C)
+        if not self.use_comm:
+            cmask = cmask * 0
+        if self.mode == "legacy":
+            U = vis.permute(1, 2, 0, 3)                                     # [T,R,B,n]
+            h = obs.new_zeros(self.R, B, self.d)
+        else:
+            U = inp.permute(1, 2, 0, 3)
+            e0 = vis[:, :self.ic_bins].permute(2, 0, 1, 3).reshape(self.R, B, -1)
+            if self.training and self.enc_drop > 0:
+                e0 = torch.nn.functional.dropout(e0, self.enc_drop)
+            h = self.enc(e0)
+            if self.training and self.ic_noise > 0:          # stand-in for a posterior over h0 (step 1 = proper VI)
+                h = h + self.ic_noise * torch.randn_like(h)
+        m = obs.new_zeros(self.C, B, self.k)
+        # gather per-target weights for each channel once per forward
+        c2r_w = [(L.w[self.tgt], L.b[self.tgt]) for L in self.c2r.layers]
+        sgn = (self.comm_signs * cmask)[:, None, None]
+        Tmat, src = self.Tmat, self.src
+        Hs, Ms = [], []
+        for t in range(T):
+            e = torch.tanh(torch.baddbmm(c2r_w[0][1], m, c2r_w[0][0]))
+            e = torch.baddbmm(c2r_w[1][1], e, c2r_w[1][0]) * sgn            # [C,B,d]
+            cin = torch.matmul(Tmat, e.reshape(self.C, -1)).reshape(self.R, B, self.d)
+            hx = torch.cat([h + cin, U[t]], -1)
+            mx = torch.cat([h[src], m], -1)
+            h = h + (self.dt / self.tau) * self.gate(hx) * (self.flow(hx) - h)
+            m = m + (self.dt / self.tau_comm) * self.cgate(mx) * (self.cflow(mx) - m)
+            Hs.append(h); Ms.append(m)                                      # readout after the update
+        Hst = torch.stack(Hs, 2)                                            # [R,B,T,d]
+        z = self.read[1](self.read[0](Hst.reshape(self.R, B * T, self.d)))
+        y = z.reshape(self.R, B, T, self.nmax).permute(1, 2, 0, 3)          # [B,T,R,n]
+        out = dict(y=y)
+        if return_states:
+            out.update(h=Hst.permute(1, 2, 0, 3), m=torch.stack(Ms, 2).permute(1, 2, 0, 3))
+        return out
+
+    def rate(self, y):
+        return torch.exp(y.clamp(-10, 8)) if self.lik == "poisson" else y
+
+    def loss(self, y, obs, mask=None):
+        msk = (self.obs_mask if mask is None else mask)[None, None]
+        if self.lik == "poisson":
+            l = torch.exp(y.clamp(-10, 8)) - obs * y
+        else:
+            l = (y - obs) ** 2
+        return (l * msk).sum() / (msk.sum() * y.shape[0] * y.shape[1])

@@ -1,0 +1,233 @@
+"""Train + evaluate one MR-gnODE run on a synthetic dataset.
+
+  python train.py --data evmotor --mode latent --seed 0
+  python train.py --data evmotor --mode legacy --no-comm
+
+Outputs (paths.RUNS/<name>/): config.json, log.jsonl (every epoch), metrics.json, model.pt.
+Metrics on held-out TEST trials:
+  r2_clean     variance-weighted R^2 of predicted mean (rate or state) vs the noise-free ground truth,
+               per region, split by held-in / held-out (co-smoothing) neurons, and forecast-only bins
+  bps          Poisson bits/spike on held-out neurons (poisson datasets)
+  ablate       r2_clean per region with each communication channel zeroed at test time, and all zeroed
+"""
+import os, sys, json, time, argparse
+import numpy as np
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from paths import RUNS
+import synth
+from model import MRgnODE
+
+dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def get_args(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", default="evmotor")
+    ap.add_argument("--mode", default="latent", choices=["latent", "legacy"])
+    ap.add_argument("--no-comm", action="store_true")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--d", type=int, default=32)
+    ap.add_argument("--comm_dim", type=int, default=32)
+    ap.add_argument("--hidden", type=int, default=32)
+    ap.add_argument("--ic_bins", type=int, default=3)
+    ap.add_argument("--heldout", type=float, default=0.2)
+    ap.add_argument("--lr", type=float, default=2e-3)
+    ap.add_argument("--wd", type=float, default=1e-4)
+    ap.add_argument("--ic_noise", type=float, default=0.3)
+    ap.add_argument("--enc_drop", type=float, default=0.3)
+    ap.add_argument("--select", default="heldout", choices=["all", "heldout"],
+                    help="model selection on val loss of all neurons or of held-out neurons only (co-smoothing)")
+    ap.add_argument("--init_bias", type=int, default=1, help="init readout bias at log mean count (poisson) / mean")
+    ap.add_argument("--bs", type=int, default=64)
+    ap.add_argument("--epochs", type=int, default=200)
+    ap.add_argument("--patience", type=int, default=40)
+    ap.add_argument("--n_train", type=int, default=0, help="subsample training trials (0 = all)")
+    ap.add_argument("--no_graph", action="store_true", help="disable CUDA-graph capture of the train step")
+    ap.add_argument("--name", default="")
+    ap.add_argument("--tag", default="step0")
+    return ap.parse_args(argv)
+
+
+def pack(d):
+    R = len(d["obs"])
+    N, T = d["obs"][0].shape[:2]
+    nmax = max(o.shape[-1] for o in d["obs"])
+    obs, clean = np.zeros((N, T, R, nmax), np.float32), np.zeros((N, T, R, nmax), np.float32)
+    for r in range(R):
+        obs[:, :, r, :d["obs"][r].shape[-1]] = d["obs"][r]
+        clean[:, :, r, :d["clean"][r].shape[-1]] = d["clean"][r]
+    return obs, clean
+
+
+def r2(pred, true, mask):
+    """variance-weighted R^2 over [N, T, n] entries where mask [n] is 1; per-neuron mean as baseline."""
+    p, t = pred[..., mask > 0], true[..., mask > 0]
+    sst = ((t - t.mean((0, 1), keepdims=True)) ** 2).sum()
+    return float(1 - ((p - t) ** 2).sum() / sst)
+
+
+@torch.no_grad()
+def predict(model, obs, inp, held_in, cmask=None, bs=512):
+    ys = [model(obs[i:i + bs], inp[i:i + bs], held_in, cmask)["y"] for i in range(0, len(obs), bs)]
+    return model.rate(torch.cat(ys)).cpu().numpy()
+
+
+def evaluate(model, obs, clean, inp, held_in, lik, ic_bins):
+    R = obs.shape[2]
+    hin = held_in.cpu().numpy()
+    hout = model.obs_mask.cpu().numpy() * (1 - hin)
+    ob, cl = obs.cpu().numpy(), clean.cpu().numpy()
+
+    def score(pred):
+        s = {}
+        for r in range(R):
+            s[r] = dict(all=r2(pred[:, :, r], cl[:, :, r], model.obs_mask[r].cpu().numpy()),
+                        held_in=r2(pred[:, :, r], cl[:, :, r], hin[r]),
+                        held_out=r2(pred[:, :, r], cl[:, :, r], hout[r]),
+                        forecast=r2(pred[:, ic_bins:, r], cl[:, ic_bins:, r], model.obs_mask[r].cpu().numpy()))
+        return s
+
+    pred = predict(model, obs, inp, held_in)
+    out = dict(r2_clean=score(pred))
+    if lik == "poisson":
+        bps = {}
+        for r in range(R):
+            m = hout[r] > 0
+            y, lam = ob[:, :, r][..., m], np.clip(pred[:, :, r][..., m], 1e-8, None)
+            lam0 = np.broadcast_to(y.mean((0, 1), keepdims=True).clip(1e-8), y.shape)
+            ll = (y * np.log(lam) - lam).sum() - (y * np.log(lam0) - lam0).sum()
+            bps[r] = float(ll / (y.sum() * np.log(2)))
+        out["bps_heldout"] = bps
+    else:
+        out["r2_obs"] = {r: r2(pred[:, :, r], ob[:, :, r], model.obs_mask[r].cpu().numpy()) for r in range(R)}
+    abl = {}
+    if model.use_comm:
+        for c in range(model.C):
+            cm = torch.ones(model.C, device=dev); cm[c] = 0
+            p = predict(model, obs, inp, held_in, cm)
+            key = f"{model.src[c].item()}->{model.tgt[c].item()}"
+            abl[key] = {r: r2(p[:, :, r], cl[:, :, r], model.obs_mask[r].cpu().numpy()) for r in range(R)}
+        p = predict(model, obs, inp, held_in, torch.zeros(model.C, device=dev))
+        abl["all"] = {r: r2(p[:, :, r], cl[:, :, r], model.obs_mask[r].cpu().numpy()) for r in range(R)}
+    out["ablate"] = abl
+    return out
+
+
+def main(argv=None):
+    a = get_args(argv)
+    name = a.name or f"{a.tag}_{a.data}_{a.mode}{'_nocomm' if a.no_comm else ''}_s{a.seed}" + (f"_n{a.n_train}" if a.n_train else "")
+    out_dir = os.path.join(RUNS, name)
+    os.makedirs(out_dir, exist_ok=True)
+    torch.manual_seed(a.seed); np.random.seed(a.seed)
+
+    d = synth.load(a.data)
+    lik, sp = d["meta"]["likelihood"], d["meta"]["splits"]
+    obs_np, clean_np = pack(d)
+    obs, clean = torch.tensor(obs_np, device=dev), torch.tensor(clean_np, device=dev)
+    inp = torch.tensor(d["inp"], device=dev)
+    obs_dims = [o.shape[-1] for o in d["obs"]]
+    R = len(obs_dims)
+
+    model = MRgnODE(obs_dims, inp.shape[-1], mode=a.mode, d=a.d, comm_dim=a.comm_dim, hidden=a.hidden,
+                    ic_bins=a.ic_bins, likelihood=lik, use_comm=not a.no_comm,
+                    ic_noise=a.ic_noise, enc_drop=a.enc_drop).to(dev)
+    rng = np.random.default_rng(1234)                      # same held-out neurons for every run
+    if a.init_bias:
+        with torch.no_grad():
+            mu = obs[torch.tensor(sp["train"], device=dev)].mean((0, 1))              # [R, nmax]
+            model.read[1].b[:, 0] = torch.log(mu.clamp_min(1e-3)) if lik == "poisson" else mu
+    held_in = model.obs_mask.clone()
+    for r, n in enumerate(obs_dims):
+        held_in[r, rng.choice(n, int(round(a.heldout * n)), replace=False)] = 0
+
+    tr = torch.tensor(sp["train"][:a.n_train] if a.n_train else sp["train"], device=dev)
+    va, te = torch.tensor(sp["val"], device=dev), torch.tensor(sp["test"], device=dev)
+    use_graph = dev.type == "cuda" and not a.no_graph
+    lr_t = torch.tensor(a.lr, device=dev) if use_graph else a.lr
+    opt = torch.optim.AdamW(model.parameters(), lr=lr_t, weight_decay=a.wd, capturable=use_graph)
+    bs = min(a.bs, len(tr))
+    s_obs, s_inp = obs[tr[:bs]].clone(), inp[tr[:bs]].clone()       # static buffers for the graph
+
+    def train_step():
+        y = model(s_obs, s_inp, held_in)["y"]
+        loss = model.loss(y, s_obs)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 10.0, foreach=True)
+        opt.step()
+        return loss
+
+    if use_graph:   # whole-step CUDA graph: removes the per-op Python/launch overhead of the time loop
+        st = torch.cuda.Stream(); st.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(st):
+            for _ in range(3):
+                opt.zero_grad(set_to_none=True); train_step()
+        torch.cuda.current_stream().wait_stream(st)
+        graph = torch.cuda.CUDAGraph()
+        opt.zero_grad(set_to_none=True)
+        with torch.cuda.graph(graph):
+            s_loss = train_step()
+    plateau, bad = 1e9, 0
+    cfg = vars(a) | dict(name=name, n_params=sum(p.numel() for p in model.parameters()), likelihood=lik)
+    json.dump(cfg, open(os.path.join(out_dir, "config.json"), "w"), indent=1)
+    log = open(os.path.join(out_dir, "log.jsonl"), "w")
+    print(f"[{name}] params {cfg['n_params']}  train {len(tr)}  T {obs.shape[1]}  R {R}", flush=True)
+
+    best, best_ep, t0 = 1e9, 0, time.time()
+    for ep in range(a.epochs):
+        model.train()
+        perm = tr[torch.randperm(len(tr), device=dev)]
+        tl, nb = torch.zeros((), device=dev), 0
+        for i in range(0, len(perm) - bs + 1, bs):                    # fixed-size batches (graph needs static shapes)
+            b = perm[i:i + bs]
+            s_obs.copy_(obs[b]); s_inp.copy_(inp[b])
+            if use_graph:
+                graph.replay(); tl += s_loss.detach()
+            else:
+                opt.zero_grad(set_to_none=True); tl += train_step().detach()
+            nb += 1
+        model.eval()
+        with torch.no_grad():
+            vl = model.loss(model(obs[va], inp[va], held_in)["y"], obs[va],
+                            None if a.select == "all" else model.obs_mask - held_in).item()
+        if vl < plateau - 1e-5:                                       # ReduceLROnPlateau(0.5, patience 15), in place
+            plateau, bad = vl, 0
+        else:
+            bad += 1
+            if bad > 15:
+                g0 = opt.param_groups[0]
+                g0["lr"].mul_(0.5) if use_graph else g0.__setitem__("lr", g0["lr"] * 0.5)
+                bad = 0
+        lr_now = float(opt.param_groups[0]["lr"])
+        rec = dict(ep=ep, train=tl.item() / nb, val=vl, lr=lr_now, t=time.time() - t0)
+        if ep % 20 == 0:
+            p = predict(model, obs[va], inp[va], held_in)
+            rec["val_r2_clean"] = [r2(p[:, :, r], clean_np[sp["val"]][:, :, r], model.obs_mask[r].cpu().numpy()) for r in range(R)]
+        log.write(json.dumps(rec) + "\n"); log.flush()
+        if vl < best - 1e-5:
+            best, best_ep = vl, ep
+            torch.save(model.state_dict(), os.path.join(out_dir, "model.pt"))
+        if ep % 20 == 0 or ep == a.epochs - 1:
+            el = time.time() - t0
+            eta = el / (ep + 1) * (min(a.epochs, best_ep + a.patience + 1) - ep - 1)
+            print(f"[{name}] ep {ep:4d} train {rec['train']:.5f} val {vl:.5f} best@{best_ep} "
+                  f"r2val {[round(x, 3) for x in rec.get('val_r2_clean', [])]} {el/(ep+1):.2f}s/ep ETA<= {eta/60:.1f}m", flush=True)
+        if ep - best_ep > a.patience:
+            break
+
+    model.load_state_dict(torch.load(os.path.join(out_dir, "model.pt")))
+    model.eval()
+    met = evaluate(model, obs[te], clean[te], inp[te], held_in, lik, a.ic_bins)
+    met.update(best_epoch=best_ep, epochs_run=ep + 1, train_time_s=time.time() - t0, best_val=best)
+    json.dump(met, open(os.path.join(out_dir, "metrics.json"), "w"), indent=1)
+    s = met["r2_clean"]
+    print(f"[{name}] DONE {met['train_time_s']/60:.1f}m  test r2_clean " +
+          " ".join(f"r{r}:{s[r]['all']:.3f}(out {s[r]['held_out']:.3f})" for r in s) +
+          ("  ablate-all " + " ".join(f"r{r}:{v:.3f}" for r, v in met["ablate"]["all"].items()) if met["ablate"] else ""),
+          flush=True)
+    return met
+
+
+if __name__ == "__main__":
+    main()
