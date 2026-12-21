@@ -14,6 +14,8 @@ Datasets
                      comm   : u -> A, A -> B -> C (rank 2 each), no reverse links
                      nocomm : no links; every region gets its own known input
                      common : no links; own known inputs + an UNOBSERVED shared 2-D OU drive into all regions
+                     chain  : as comm, but B also gets its own known input pulses, so the B->C message carries
+                              content A does not have (makes A->C vs B->C attribution identifiable)
 """
 import os, sys, json, argparse
 import numpy as np
@@ -79,13 +81,13 @@ def make_evmotor(n_trials=1500, noise=0.025, seed=0):
 
 # ----------------------------------------------------------------------------- multi-region rate RNN
 def make_mrnn(variant="comm", n_trials=1500, n=64, R=3, T=60, sub=10, rank=2, g=0.9,
-              comm_gain=2.0, proc_noise=0.05, base_hz=15.0, seed=0):
+              comm_gain=2.0, proc_noise=0.05, base_hz=15.0, seed=0, silence=None):
     """Rate RNN, 1 ms Euler steps (tau = 10 ms), binned to 10 ms. Spikes ~ Poisson(rate * 0.01 s)."""
     rng = np.random.default_rng(seed)               # connectivity identical across variants
     dt_tau = 0.1
     J = [g * rng.standard_normal((n, n)) / np.sqrt(n) for _ in range(R)]
     m = rng.standard_normal((n, 1)); J[0] = J[0] + 0.9 * (m @ m.T) / n      # slow mode in A
-    links = {(0, 1): None, (1, 2): None} if variant == "comm" else {}
+    links = {(0, 1): None, (1, 2): None} if variant in ("comm", "chain") else {}
     for (s, t) in [(0, 1), (1, 2)]:
         Uu, Vv = rng.standard_normal((n, rank)), rng.standard_normal((n, rank))
         if (s, t) in links:
@@ -95,7 +97,7 @@ def make_mrnn(variant="comm", n_trials=1500, n=64, R=3, T=60, sub=10, rank=2, g=
     C = [0.8 * rng.standard_normal((n, n)) / np.sqrt(n) for _ in range(R)]
     b = np.log(base_hz)
 
-    rng = np.random.default_rng(seed + 1 + {"comm": 0, "nocomm": 100, "common": 200}[variant])
+    rng = np.random.default_rng(seed + 1 + {"comm": 0, "nocomm": 100, "common": 200, "chain": 300}[variant])
     S = T * sub
 
     def pulses():
@@ -105,7 +107,8 @@ def make_mrnn(variant="comm", n_trials=1500, n=64, R=3, T=60, sub=10, rank=2, g=
                 t0, ch = rng.integers(0, S - 50), rng.integers(2)
                 u[i, t0:t0 + 50, ch] += rng.choice([-1, 1]) * rng.uniform(0.5, 1.5)
         return u
-    u = [pulses() if (r == 0 or variant != "comm") else np.zeros((n_trials, S, 2)) for r in range(R)]
+    gets_u = {"comm": [0], "chain": [0, 1]}.get(variant, list(range(R)))
+    u = [pulses() if r in gets_u else np.zeros((n_trials, S, 2)) for r in range(R)]
     z = np.zeros((n_trials, S, 2))
     if variant == "common":
         a = np.exp(-1 / 100.0)
@@ -124,6 +127,8 @@ def make_mrnn(variant="comm", n_trials=1500, n=64, R=3, T=60, sub=10, rank=2, g=
             for (s, tt), (Uu, Vv) in links.items():
                 if tt == r:
                     mm = phi[s] @ Vv                        # message = low-rank readout of source rates
+                    if silence is not None and s == silence:
+                        mm = 0 * mm                         # perturbation: source region's output silenced
                     msg[f"{s}->{tt}"][:, t] = mm
                     drive = drive + mm @ Uu.T
             new.append(x[r] + dt_tau * (-x[r] + drive) + proc_noise * np.sqrt(dt_tau) * rng.standard_normal(x[r].shape))
@@ -140,6 +145,11 @@ def make_mrnn(variant="comm", n_trials=1500, n=64, R=3, T=60, sub=10, rank=2, g=
                 mean_counts_per_bin=[float(r.mean()) for r in rates])
     print(variant, "mean counts/bin per region", [round(float(r.mean()), 3) for r in rates],
           "| frac var from comm-free?", "")
+    if silence is not None:   # same random draws as the unperturbed set: only the noise-free rates are kept
+        path = os.path.join(SYNTH, f"mrnn_{variant}_silence{silence}.npz")
+        np.savez_compressed(path, **{f"clean_{i}": r.astype(np.float32) for i, r in enumerate(rates)},
+                            **{f"obs_{i}": o for i, o in enumerate(spikes)})
+        print("saved", path); return path
     return save(f"mrnn_{variant}", spikes, rates, inp, {k: binm(v) for k, v in msg.items()}, meta)
 
 
@@ -148,4 +158,7 @@ if __name__ == "__main__":
     ap.add_argument("which", nargs="*", default=["evmotor", "comm", "nocomm", "common"])
     a = ap.parse_args()
     for w in a.which:
-        make_evmotor() if w == "evmotor" else make_mrnn(w)
+        if w.startswith("silence"):          # e.g. silence:chain:1  -> mrnn_chain with region 1's outputs silenced
+            _, v, r = w.split(":"); make_mrnn(v, silence=int(r))
+        else:
+            make_evmotor() if w == "evmotor" else make_mrnn(w)

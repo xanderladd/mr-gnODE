@@ -41,6 +41,12 @@ def get_args(argv=None):
     ap.add_argument("--beta", type=float, default=1.0)
     ap.add_argument("--kl_warm", type=int, default=30, help="epochs of linear KL warm-up; no checkpoint selection before")
     ap.add_argument("--n_samp", type=int, default=10, help="posterior samples averaged for test predictions")
+    ap.add_argument("--msg", default="gated", choices=["gated", "lin", "rate", "phi", "phik"],
+                    help="message form (step 2): gated = workshop channel ODE; others = source-derived readout")
+    ap.add_argument("--msg_ib", type=float, default=0.0, help="weight of the message information cost (unit-noise channel)")
+    ap.add_argument("--tau_k", type=float, default=0.02, help="initial time constant of the phik message filter (s)")
+    ap.add_argument("--pert_train", default="", help="'s:frac': replace frac of TRAIN trials by GT trials with region s "
+                    "silenced (synth silence file) and zero the model's channels leaving s on those trials")
     ap.add_argument("--select", default="heldout", choices=["all", "heldout"],
                     help="model selection on val loss of all neurons or of held-out neurons only (co-smoothing)")
     ap.add_argument("--init_bias", type=int, default=1, help="init readout bias at log mean count (poisson) / mean")
@@ -85,6 +91,47 @@ def predict(model, obs, inp, held_in, cmask=None, bs=512):
         ys = [model(obs[i:i + bs], inp[i:i + bs], held_in, cmask, sample=K > 1)["y"] for i in range(0, len(obs), bs)]
         out = out + model.rate(torch.cat(ys))
     return (out / K).cpu().numpy()
+
+
+def ridge_cv_r2(X, Y, lam=1e-2, folds=2):
+    """X [N,T,p], Y [N,T,k]; trial-wise K-fold ridge (standardized X), variance-weighted R^2 of Y."""
+    N = len(X); idx = np.arange(N); err, sst = 0.0, 0.0
+    for f in range(folds):
+        te = idx % folds == f; tr = ~te
+        Xtr, Ytr = X[tr].reshape(-1, X.shape[-1]), Y[tr].reshape(-1, Y.shape[-1])
+        mx, sx, my = Xtr.mean(0), Xtr.std(0) + 1e-6, Ytr.mean(0)
+        A = (Xtr - mx) / sx
+        W = np.linalg.solve(A.T @ A + lam * len(A) * np.eye(A.shape[1]), A.T @ (Ytr - my))
+        Xte, Yte = X[te].reshape(-1, X.shape[-1]), Y[te].reshape(-1, Y.shape[-1])
+        err += (((Xte - mx) / sx @ W + my - Yte) ** 2).sum(); sst += ((Yte - Yte.mean(0)) ** 2).sum()
+    return float(1 - err / sst)
+
+
+@torch.no_grad()
+def message_metrics(model, obs, inp, held_in, gt_comm, kl_norm):
+    """message recovery (GT message decoded from each learned channel's effect on its target),
+    per-channel effect share, message info (nats/bin) and test ELBO terms."""
+    out = {}
+    o = model(obs, inp, held_in, return_states=True)
+    E = o["e"].cpu().numpy()                                         # [B,T,C,d]
+    keys = [f"{model.src[c].item()}->{model.tgt[c].item()}" for c in range(model.C)]
+    rec = {}
+    for gk, Y in gt_comm.items():
+        tgt = int(gk.split("->")[1])
+        Y = Y[:, :E.shape[1]]
+        rec[gk] = {k: ridge_cv_r2(E[:, :, c], Y) for c, k in enumerate(keys) if model.tgt[c].item() == tgt}
+        cs = [c for c in range(model.C) if model.tgt[c].item() == tgt]
+        rec[gk]["all_into_tgt"] = ridge_cv_r2(E[:, :, cs].reshape(*E.shape[:2], -1), Y)
+    out["msg_recovery"] = rec
+    var = E.var((0, 1)).sum(-1)                                      # effect variance per channel
+    out["effect_var"] = {k: float(var[c]) for c, k in enumerate(keys)}
+    if "msg_nats" in o:
+        out["msg_nats_per_bin"] = {k: float(o["msg_nats"][:, c].mean() / obs.shape[1]) for c, k in enumerate(keys)}
+    nll = model.loss(o["y"], obs).item()
+    out["test_nll"] = nll                                            # per observed entry, all neurons
+    out["test_kl"] = float(o["kl"].sum(1).mean() / kl_norm) if "kl" in o else 0.0
+    out["test_msg"] = float(o["msg_nats"].sum(1).mean() / kl_norm) if "msg_nats" in o else 0.0
+    return out
 
 
 def evaluate(model, obs, clean, inp, held_in, lik, ic_bins):
@@ -144,7 +191,7 @@ def evaluate(model, obs, clean, inp, held_in, lik, ic_bins):
 
 def main(argv=None):
     a = get_args(argv)
-    name = a.name or (f"{a.tag}_{a.data}_{a.mode}{'_vi' if a.vi else ''}{'_nocomm' if a.no_comm else ''}_s{a.seed}"
+    name = a.name or (f"{a.tag}_{a.data}_{a.mode}{'_vi' if a.vi else ''}{'' if a.msg == 'gated' else '_' + a.msg}{'_nocomm' if a.no_comm else ''}_s{a.seed}"
                       + (f"_n{a.n_train}" if a.n_train else ""))
     out_dir = os.path.join(RUNS, name)
     os.makedirs(out_dir, exist_ok=True)
@@ -160,33 +207,48 @@ def main(argv=None):
 
     model = MRgnODE(obs_dims, inp.shape[-1], mode=a.mode, d=a.d, comm_dim=a.comm_dim, hidden=a.hidden,
                     ic_bins=a.ic_bins, likelihood=lik, use_comm=not a.no_comm,
-                    ic_noise=a.ic_noise, enc_drop=a.enc_drop, vi=bool(a.vi)).to(dev)
+                    ic_noise=a.ic_noise, enc_drop=a.enc_drop, vi=bool(a.vi),
+                    msg=a.msg, msg_ib=a.msg_ib, tau_k=a.tau_k).to(dev)
     model.n_samp = a.n_samp
     beta_t = torch.zeros((), device=dev)                    # KL weight, warmed up in place (graph-safe)
+    ib_t = torch.zeros((), device=dev)                      # message-info weight, same warm-up
     kl_norm = obs.shape[1] * sum(obs_dims)                  # ELBO per observed entry, same scale as the NLL
     rng = np.random.default_rng(1234)                      # same held-out neurons for every run
     if a.init_bias:
         with torch.no_grad():
             mu = obs[torch.tensor(sp["train"], device=dev)].mean((0, 1))              # [R, nmax]
             model.read[1].b[:, 0] = torch.log(mu.clamp_min(1e-3)) if lik == "poisson" else mu
+            if a.msg == "rate" and lik == "poisson":
+                model.rate_scale.copy_(1.0 / mu.clamp_min(1e-3))
     held_in = model.obs_mask.clone()
     for r, n in enumerate(obs_dims):
         held_in[r, rng.choice(n, int(round(a.heldout * n)), replace=False)] = 0
 
     tr = torch.tensor(sp["train"][:a.n_train] if a.n_train else sp["train"], device=dev)
+    cm_all = torch.ones(len(obs), model.C, device=dev)                    # per-trial channel mask (perturbation trials)
+    if a.pert_train:
+        ps, pf = a.pert_train.split(":"); ps = int(ps)
+        z = np.load(os.path.join(synth.SYNTH, f"{a.data}_silence{ps}.npz"))
+        pt = np.random.default_rng(99).choice(tr.cpu().numpy(), int(float(pf) * len(tr)), replace=False)
+        for r in range(R):
+            obs[pt, :, r, :obs_dims[r]] = torch.tensor(z[f"obs_{r}"][pt], device=dev)
+        cm_all[torch.tensor(pt, device=dev)[:, None], (model.src == ps).nonzero()[:, 0][None]] = 0
+        print(f"perturbation training: {len(pt)} train trials with region {ps} silenced", flush=True)
     va, te = torch.tensor(sp["val"], device=dev), torch.tensor(sp["test"], device=dev)
     use_graph = dev.type == "cuda" and not a.no_graph
     lr_t = torch.tensor(a.lr, device=dev) if use_graph else a.lr
     opt = torch.optim.AdamW(model.parameters(), lr=lr_t, weight_decay=a.wd, capturable=use_graph)
     bs = min(a.bs, len(tr))
-    s_obs, s_inp = obs[tr[:bs]].clone(), inp[tr[:bs]].clone()       # static buffers for the graph
+    s_obs, s_inp, s_cm = obs[tr[:bs]].clone(), inp[tr[:bs]].clone(), cm_all[tr[:bs]].clone()   # static graph buffers
 
     def train_step():
-        o = model(s_obs, s_inp, held_in)
+        o = model(s_obs, s_inp, held_in, s_cm)
         loss = model.loss(o["y"], s_obs)
         if model.vi:
             kl = o["kl"].sum(1).mean() / kl_norm
             loss = loss + beta_t * kl
+        if "msg_nats" in o:
+            loss = loss + ib_t * o["msg_nats"].sum(1).mean() / kl_norm
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 10.0, foreach=True)
         opt.step()
@@ -213,11 +275,12 @@ def main(argv=None):
         model.train()
         if a.vi:
             beta_t.fill_(a.beta * min(1.0, ep / max(1, a.kl_warm)))
+        ib_t.fill_(a.msg_ib * min(1.0, ep / max(1, a.kl_warm)))
         perm = tr[torch.randperm(len(tr), device=dev)]
         tl, nb = torch.zeros((), device=dev), 0
         for i in range(0, len(perm) - bs + 1, bs):                    # fixed-size batches (graph needs static shapes)
             b = perm[i:i + bs]
-            s_obs.copy_(obs[b]); s_inp.copy_(inp[b])
+            s_obs.copy_(obs[b]); s_inp.copy_(inp[b]); s_cm.copy_(cm_all[b])
             if use_graph:
                 graph.replay(); tl += s_loss.detach()
             else:
@@ -241,7 +304,7 @@ def main(argv=None):
             p = predict(model, obs[va], inp[va], held_in)
             rec["val_r2_clean"] = [r2(p[:, :, r], clean_np[sp["val"]][:, :, r], model.obs_mask[r].cpu().numpy()) for r in range(R)]
         log.write(json.dumps(rec) + "\n"); log.flush()
-        if vl < best - 1e-5 and (not a.vi or ep >= a.kl_warm):   # no selection during KL warm-up
+        if vl < best - 1e-5 and (not (a.vi or a.msg_ib) or ep >= a.kl_warm):   # no selection during KL warm-up
             best, best_ep = vl, ep
             torch.save(model.state_dict(), os.path.join(out_dir, "model.pt"))
         if ep % 20 == 0 or ep == a.epochs - 1:
@@ -249,12 +312,16 @@ def main(argv=None):
             eta = el / (ep + 1) * (min(a.epochs, best_ep + a.patience + 1) - ep - 1)
             print(f"[{name}] ep {ep:4d} train {rec['train']:.5f} val {vl:.5f} best@{best_ep} "
                   f"r2val {[round(x, 3) for x in rec.get('val_r2_clean', [])]} {el/(ep+1):.2f}s/ep ETA<= {eta/60:.1f}m", flush=True)
-        if ep - max(best_ep, a.kl_warm if a.vi else 0) > a.patience:
+        if ep - max(best_ep, a.kl_warm if (a.vi or a.msg_ib) else 0) > a.patience:
             break
 
     model.load_state_dict(torch.load(os.path.join(out_dir, "model.pt")))
     model.eval()
     met = evaluate(model, obs[te], clean[te], inp[te], held_in, lik, a.ic_bins)
+    if model.use_comm:
+        tl_np = sp["test"]
+        met.update(message_metrics(model, obs[te], inp[te], held_in,
+                                   {k: v[tl_np] for k, v in d["gt_comm"].items()}, kl_norm))
     met.update(best_epoch=best_ep, epochs_run=ep + 1, train_time_s=time.time() - t0, best_val=best)
     json.dump(met, open(os.path.join(out_dir, "metrics.json"), "w"), indent=1)
     s = met["r2_clean"]

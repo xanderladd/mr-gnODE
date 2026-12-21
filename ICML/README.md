@@ -6,11 +6,12 @@ Env: `c:/Users/xander/code/multi_region_env` (torch 2.6 + CUDA).
 | file | what |
 |---|---|
 | `paths.py` | repo/data-drive paths |
-| `synth.py` | synthetic datasets with ground truth → `D:/.../data/synth/*.npz` (`evmotor`, `mrnn_{comm,nocomm,common}`) |
+| `synth.py` | synthetic datasets with ground truth → `D:/.../data/synth/*.npz` (`evmotor`, `mrnn_{comm,nocomm,common,chain}`, `*_silence<s>`) |
 | `model.py` | vectorized MR-gnODE (same architecture as `models/mr_gnode.py`); `mode=legacy` (own activity as input = workshop passthrough) or `mode=latent` (step-0 fix) |
 | `train.py` | one run: train (CUDA-graphed step, early stopping, `log.jsonl`) + test metrics (`metrics.json`) |
 | `sweep.py` | parallel grid runner with ETA; resumable |
-| `analyze_step0.py` | step-0 figure → `D:/.../runs/step0_summary.png` |
+| `analyze_step0.py` / `analyze_step1.py` / `analyze_step2.py` | step figures → `D:/.../runs/step*_summary.png` |
+| `perturb_eval.py` | in-silico vs ground-truth silencing (synthetic analogue of the Chen opto test) |
 | `data_prep/chen_download.py` | download the 43 shortlisted DANDI 000363 sessions → `D:/.../data/chen2024/raw` |
 | `data_prep/chen_qc.py` | per-session photoinhibition / 40 Hz artifact QC → `D:/.../data/chen2024/qc` |
 
@@ -30,3 +31,14 @@ ELBO with KL warm-up (`--kl_warm`, no checkpoint selection before it ends), lear
 Gaussian data, test predictions averaged over `--n_samp` posterior samples; metrics add `kl_nats` and
 `calib`. Grid `step1` (A: VI vs deterministic, B: encoder window 3/10/whole trial, C: beta, D: n_train);
 figure `analyze_step1.py` → `D:/.../runs/step1_summary.png`.
+
+## Step 2 (message form ladder + silencing test)
+`--msg gated|lin|rate|phi|phik`, `--comm_dim k`, `--msg_ib λ`: L0 workshop gated channel ODE; L1 m = W h_src;
+L2 m = W rate_src (MR-LFADS-style); L3 m = φ(h_src); L4 m = K∗φ(h_src) (stable diagonal LTI filter);
+L5 = L4 + unit-noise Gaussian channel with cost λ·½|φ|² nats (rate limit, per-channel nats reported).
+New dataset `mrnn_chain` (B also gets its own input, so B→C carries content A lacks; in `mrnn_comm`, A's rates
+predict 91% of the B→C message, so A→C vs B→C is not identifiable there). New metrics: GT message recovery,
+effect variance, test ELBO terms. `synth.py silence:<variant>:<s>` reruns the simulator with region s's outputs
+silenced (same random draws); `perturb_eval.py` compares in-silico silencing (all channels leaving s zeroed) with it.
+`--pert_train s:frac` trains with frac of train trials replaced by silenced-s trials (channels out of s zeroed on them).
+Grids `step2` (87 runs), `step2b` (16 runs); figure `analyze_step2.py` → `D:/.../runs/step2_summary.png`.

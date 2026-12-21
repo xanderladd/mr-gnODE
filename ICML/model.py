@@ -53,8 +53,10 @@ class GMLP(nn.Module):
 class MRgnODE(nn.Module):
     def __init__(self, obs_dims, u_dim, mode="latent", d=32, comm_dim=32, hidden=32,
                  tau=0.01, tau_comm=0.01, dt=0.01, ic_bins=3, likelihood="gaussian", use_comm=True,
-                 ic_noise=0.0, enc_drop=0.0, vi=False):
+                 ic_noise=0.0, enc_drop=0.0, vi=False, msg="gated", msg_ib=0.0, tau_k=0.02):
         super().__init__()
+        assert msg in ("gated", "lin", "rate", "phi", "phik")
+        self.msg, self.msg_ib = msg, msg_ib
         self.ic_noise, self.enc_drop, self.vi = ic_noise, enc_drop, vi
         R = len(obs_dims)
         self.R, self.d, self.k, self.mode, self.ic_bins = R, d, comm_dim, mode, ic_bins
@@ -80,6 +82,19 @@ class MRgnODE(nn.Module):
         self.cgate = GMLP(self.C, [d + comm_dim, H // 2, comm_dim], out_act=torch.sigmoid)
         self.c2r = GMLP(R, [comm_dim, d, d])                                # one per TARGET region
         self.comm_signs = nn.Parameter(torch.ones(self.C))
+        if msg != "gated":
+            # step 2: source-derived messages m_c = K_c * phi_c(source), effect on target = U_c m_c (linear)
+            if msg == "lin":
+                self.phi = GMLP(self.C, [d, comm_dim])
+            elif msg == "rate":
+                self.phi = GMLP(self.C, [self.nmax, comm_dim])
+                self.register_buffer("rate_scale", torch.ones(R, self.nmax))     # 1/mean rate, set by train.py
+            else:
+                self.phi = GMLP(self.C, [d, H, comm_dim])
+            self.U_out = GLinear(self.C, comm_dim, d)
+            if msg == "phik":   # stable diagonal LTI filter, a = exp(-dt/tau), tau = 2ms + softplus(.)
+                import math
+                self.k_raw = nn.Parameter(torch.full((self.C, 1, comm_dim), math.log(math.expm1(tau_k - 0.002))))
         self.read = nn.ModuleList([GLinear(R, d, H // 2), GLinear(R, H // 2, self.nmax)])
         if mode == "latent":
             # VI: encoder -> (mu, logvar) of q(h0_r | first ic_bins of region r); learned Gaussian prior per region
@@ -122,26 +137,50 @@ class MRgnODE(nn.Module):
         m = obs.new_zeros(self.C, B, self.k)
         # gather per-target weights for each channel once per forward
         c2r_w = [(L.w[self.tgt], L.b[self.tgt]) for L in self.c2r.layers]
-        sgn = (self.comm_signs * cmask)[:, None, None]
+        sgn = (self.comm_signs * cmask)[:, None, None] if cmask.dim() == 1 else \
+            (self.comm_signs[None] * cmask).T[:, :, None]                 # per-trial mask [B,C] -> [C,B,1]
         Tmat, src = self.Tmat, self.src
-        Hs, Ms = [], []
+        noisy = self.msg != "gated" and self.msg_ib > 0 and (self.training if sample is None else sample)
+        if self.msg == "phik":
+            a = torch.exp(-self.dt / (0.002 + F.softplus(self.k_raw)))     # [C,1,k] in (0,1)
+        Hs, Ms, Es, msg_cost = [], [], [], 0.0
         for t in range(T):
-            e = torch.tanh(torch.baddbmm(c2r_w[0][1], m, c2r_w[0][0]))
-            e = torch.baddbmm(c2r_w[1][1], e, c2r_w[1][0]) * sgn            # [C,B,d]
+            if self.msg == "gated":
+                e = torch.tanh(torch.baddbmm(c2r_w[0][1], m, c2r_w[0][0]))
+                e = torch.baddbmm(c2r_w[1][1], e, c2r_w[1][0]) * sgn        # [C,B,d]
+            else:
+                e = self.U_out(m) * sgn                                     # message sent last step
             cin = torch.matmul(Tmat, e.reshape(self.C, -1)).reshape(self.R, B, self.d)
             hx = torch.cat([h + cin, U[t]], -1)
-            mx = torch.cat([h[src], m], -1)
+            if self.msg == "gated":
+                mx = torch.cat([h[src], m], -1)
+            elif self.msg == "rate":
+                y = self.read[1](self.read[0](h))                           # [R,B,nmax] source rates
+                mx = (self.rate(y) * self.rate_scale[:, None] * self.obs_mask[:, None])[src]
+            else:
+                mx = h[src]
             h = h + (self.dt / self.tau) * self.gate(hx) * (self.flow(hx) - h)
-            m = m + (self.dt / self.tau_comm) * self.cgate(mx) * (self.cflow(mx) - m)
-            Hs.append(h); Ms.append(m)                                      # readout after the update
+            if self.msg == "gated":
+                m = m + (self.dt / self.tau_comm) * self.cgate(mx) * (self.cflow(mx) - m)
+            else:
+                ph = self.phi(mx)                                           # [C,B,k]
+                if self.msg_ib > 0:      # Gaussian channel, unit noise: info cost 0.5|phi|^2 nats (KL to N(0,1))
+                    msg_cost = msg_cost + 0.5 * (ph ** 2).sum(-1)           # [C,B]
+                    if noisy:
+                        ph = ph + torch.randn_like(ph)
+                m = a * m + (1 - a) * ph if self.msg == "phik" else ph
+            Hs.append(h); Ms.append(m); Es.append(e)                        # readout after the update
         Hst = torch.stack(Hs, 2)                                            # [R,B,T,d]
         z = self.read[1](self.read[0](Hst.reshape(self.R, B * T, self.d)))
         y = z.reshape(self.R, B, T, self.nmax).permute(1, 2, 0, 3)          # [B,T,R,n]
         out = dict(y=y)
         if self.mode == "latent" and self.vi:
             out["kl"] = kl.transpose(0, 1)                                  # [B,R]
+        if self.msg != "gated" and self.msg_ib > 0:
+            out["msg_nats"] = msg_cost.transpose(0, 1)                      # [B,C] summed over time
         if return_states:
-            out.update(h=Hst.permute(1, 2, 0, 3), m=torch.stack(Ms, 2).permute(1, 2, 0, 3))
+            out.update(h=Hst.permute(1, 2, 0, 3), m=torch.stack(Ms, 2).permute(1, 2, 0, 3),
+                       e=torch.stack(Es, 2).permute(1, 2, 0, 3))            # e: channel effect on target [B,T,C,d]
         return out
 
     def rate(self, y):

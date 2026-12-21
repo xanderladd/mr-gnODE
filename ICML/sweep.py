@@ -45,6 +45,40 @@ for d in ["evmotor", "mrnn_comm"]:                                          # B:
                                extra=["--vi", str(vi), "--n_train", str(n), "--bs", str(min(64, n // 4))]))
 GRIDS["step1"] = S1
 
+# ---- step 2: message ladder (all VI, 3-bin encoder).  L0 = workshop gated channel (k 32); L1-L5 k = 4.
+LADDER = {"L0_gated": ["--msg", "gated"],
+          "L1_lin": ["--msg", "lin", "--comm_dim", "4"],
+          "L2_rate": ["--msg", "rate", "--comm_dim", "4"],
+          "L3_phi": ["--msg", "phi", "--comm_dim", "4"],
+          "L4_phik": ["--msg", "phik", "--comm_dim", "4"],
+          "L5_phik_ib1": ["--msg", "phik", "--comm_dim", "4", "--msg_ib", "1"]}
+S2 = []
+for d in ["evmotor", "mrnn_comm", "mrnn_chain", "mrnn_nocomm"]:
+    for lab, ex in LADDER.items():
+        for s in [0, 1, 2]:
+            S2.append(dict(data=d, seed=s, label=lab, extra=["--vi", "1"] + ex))
+for s in [0, 1, 2]:
+    S2.append(dict(data="mrnn_chain", seed=s, label="nocomm", extra=["--vi", "1", "--no-comm"]))
+for d in ["evmotor", "mrnn_chain"]:
+    for lam in ["0.1", "10"]:
+        for s in [0, 1]:
+            S2.append(dict(data=d, seed=s, label=f"L5_phik_ib{lam}",
+                           extra=["--vi", "1", "--msg", "phik", "--comm_dim", "4", "--msg_ib", lam]))
+for d in ["mrnn_comm", "mrnn_chain"]:
+    for s in [0, 1]:
+        S2.append(dict(data=d, seed=s, label="L0_gated_k4", extra=["--vi", "1", "--msg", "gated", "--comm_dim", "4"]))
+GRIDS["step2"] = S2
+
+# ---- step 2b: training on perturbation trials (25% of train trials with region s silenced)
+S2B = []
+for d in ["mrnn_chain", "mrnn_comm"]:
+    for ps in [0, 1]:
+        for lab, ex in [("L0_gated", ["--msg", "gated"]), ("L1_lin", ["--msg", "lin", "--comm_dim", "4"])]:
+            for s in [0, 1]:
+                S2B.append(dict(data=d, seed=s, label=f"{lab}_pert{ps}",
+                                extra=["--vi", "1", "--pert_train", f"{ps}:0.25"] + ex))
+GRIDS["step2b"] = S2B
+
 
 def run_name(tag, j):
     if "label" in j:
