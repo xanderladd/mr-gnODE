@@ -53,16 +53,18 @@ class GMLP(nn.Module):
 class MRgnODE(nn.Module):
     def __init__(self, obs_dims, u_dim, mode="latent", d=32, comm_dim=32, hidden=32,
                  tau=0.01, tau_comm=0.01, dt=0.01, ic_bins=3, likelihood="gaussian", use_comm=True,
-                 ic_noise=0.0, enc_drop=0.0, vi=False, msg="gated", msg_ib=0.0, tau_k=0.02):
+                 ic_noise=0.0, enc_drop=0.0, vi=False, msg="gated", msg_ib=0.0, tau_k=0.02,
+                 u_inf=0, u_enc="causal", u_hidden=64):
         super().__init__()
         assert msg in ("gated", "lin", "rate", "phi", "phik")
         self.msg, self.msg_ib = msg, msg_ib
+        self.u_inf, self.u_enc, self.u_task = u_inf, u_enc, u_dim
         self.ic_noise, self.enc_drop, self.vi = ic_noise, enc_drop, vi
         R = len(obs_dims)
         self.R, self.d, self.k, self.mode, self.ic_bins = R, d, comm_dim, mode, ic_bins
         self.obs_dims, self.nmax = list(obs_dims), max(obs_dims)
         self.tau, self.tau_comm, self.dt, self.lik, self.use_comm = tau, tau_comm, dt, likelihood, use_comm
-        self.U = self.nmax if mode == "legacy" else u_dim
+        self.U = self.nmax if mode == "legacy" else u_dim + u_inf
         pairs = [(s, t) for s in range(R) for t in range(R) if s != t]     # same channel order as original
         self.C = len(pairs)
         self.register_buffer("src", torch.tensor([p[0] for p in pairs]))
@@ -102,6 +104,14 @@ class MRgnODE(nn.Module):
             if vi:
                 self.prior_mu = nn.Parameter(torch.zeros(R, 1, d))
                 self.prior_logvar = nn.Parameter(torch.zeros(R, 1, d))
+        if u_inf:
+            # step 3: inferred inputs u_t^r ~ q(u_t | region r's own held-in data, x_{1:t} (causal) or x_{1:T} (bidir)),
+            # learned Gaussian prior per region/dim, KL charged per time step (train.py --beta_u)
+            bi = u_enc == "bidir"
+            self.u_rnn = nn.ModuleList(nn.GRU(self.nmax, u_hidden, batch_first=True, bidirectional=bi) for _ in range(R))
+            self.u_out = GLinear(R, u_hidden * (2 if bi else 1), 2 * u_inf)
+            self.u_prior_mu = nn.Parameter(torch.zeros(R, 1, 1, u_inf))
+            self.u_prior_lv = nn.Parameter(torch.zeros(R, 1, 1, u_inf))
         if vi and likelihood == "gaussian":
             self.obs_logvar = nn.Parameter(torch.full((R, self.nmax), -4.0))   # per-neuron noise variance
 
@@ -119,6 +129,14 @@ class MRgnODE(nn.Module):
             h = obs.new_zeros(self.R, B, self.d)
         else:
             U = inp.permute(1, 2, 0, 3)
+            if self.u_inf:
+                enc = torch.stack([self.u_rnn[r](vis[:, :, r])[0] for r in range(self.R)])   # [R,B,T,H]
+                z = self.u_out(enc.reshape(self.R, B * T, -1)).reshape(self.R, B, T, -1)
+                umu, ulv = z[..., :self.u_inf], z[..., self.u_inf:].clamp(-8, 4)
+                pm, plv = self.u_prior_mu, self.u_prior_lv
+                kl_u = 0.5 * (plv - ulv + (ulv.exp() + (umu - pm) ** 2) / plv.exp() - 1).sum((-1, -2))   # [R,B]
+                us = umu + (0.5 * ulv).exp() * torch.randn_like(umu) if (self.training if sample is None else sample) else umu
+                U = torch.cat([U, us.permute(2, 0, 1, 3)], -1)                # [T,R,B,U_task+u_inf]
             e0 = vis[:, :self.ic_bins].permute(2, 0, 1, 3).reshape(self.R, B, -1)
             if self.training and self.enc_drop > 0:
                 e0 = torch.nn.functional.dropout(e0, self.enc_drop)
@@ -176,6 +194,10 @@ class MRgnODE(nn.Module):
         out = dict(y=y)
         if self.mode == "latent" and self.vi:
             out["kl"] = kl.transpose(0, 1)                                  # [B,R]
+        if self.mode == "latent" and self.u_inf:
+            out["kl_u"] = kl_u.transpose(0, 1)                              # [B,R] nats summed over time
+            if return_states:
+                out["u"] = umu.permute(1, 2, 0, 3)                          # [B,T,R,u_inf] posterior means
         if self.msg != "gated" and self.msg_ib > 0:
             out["msg_nats"] = msg_cost.transpose(0, 1)                      # [B,C] summed over time
         if return_states:

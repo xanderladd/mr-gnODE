@@ -79,6 +79,33 @@ for d in ["mrnn_chain", "mrnn_comm"]:
                                 extra=["--vi", "1", "--pert_train", f"{ps}:0.25"] + ex))
 GRIDS["step2b"] = S2B
 
+# ---- step 3: inferred inputs (all VI, 3-bin IC encoder, causal input encoder, u_inf 4)
+D3 = ["evmotor", "mrnn_comm", "mrnn_chain", "mrnn_nocomm", "mrnn_common"]
+RUNG3 = {k: v for k, v in LADDER.items() if k != "L5_phik_ib1"}
+S3 = []
+U = ["--vi", "1", "--u_inf", "4"]
+for d in D3:                       # A: MR-LFADS setting -- known inputs withheld, inputs inferred
+    for lab, ex in list(RUNG3.items()) + [("nocomm", ["--msg", "lin", "--comm_dim", "4", "--no-comm"])]:
+        for s in [0, 1]:
+            S3.append(dict(data=d, seed=s, label=f"A_{lab}", extra=U + ["--no_task_inp"] + ex))
+for d in ["evmotor", "mrnn_chain", "mrnn_common"]:   # B: beta_u sweep (L1, comm vs no comm)
+    for bu in ["0.1", "10"]:
+        for nc in [False, True]:
+            for s in [0, 1]:
+                S3.append(dict(data=d, seed=s, label=f"B_bu{bu}{'_nocomm' if nc else ''}",
+                               extra=U + ["--no_task_inp", "--beta_u", bu] + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
+for d in D3:                       # C: known inputs GIVEN + inferred inputs (absorbs hidden drive? steals comm?)
+    for nc in [False, True]:
+        for s in [0, 1]:
+            S3.append(dict(data=d, seed=s, label=f"C_known{'_nocomm' if nc else ''}",
+                           extra=U + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
+for d in ["evmotor", "mrnn_chain"]:  # D: acausal (bidirectional) input encoder
+    for nc in [False, True]:
+        for s in [0, 1]:
+            S3.append(dict(data=d, seed=s, label=f"D_bidir{'_nocomm' if nc else ''}",
+                           extra=U + ["--no_task_inp", "--u_enc", "bidir"] + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
+GRIDS["step3"] = S3
+
 
 def run_name(tag, j):
     if "label" in j:

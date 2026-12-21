@@ -32,12 +32,13 @@ def splits(n, seed=0, frac=(0.67, 0.165)):
     return dict(train=idx[:a].tolist(), val=idx[a:b].tolist(), test=idx[b:].tolist())
 
 
-def save(name, obs, clean, inp, gt_comm, meta):
+def save(name, obs, clean, inp, gt_comm, meta, extra=None):
     path = os.path.join(SYNTH, name + ".npz")
     arrs = {f"obs_{i}": o.astype(np.float32) for i, o in enumerate(obs)}
     arrs.update({f"clean_{i}": c.astype(np.float32) for i, c in enumerate(clean)})
     arrs.update({f"comm_{k.replace('->', '_to_')}": v.astype(np.float32) for k, v in gt_comm.items()})
     arrs["inp"] = inp.astype(np.float32)
+    arrs.update({k: v.astype(np.float32) for k, v in (extra or {}).items()})
     meta["splits"] = splits(inp.shape[0])
     np.savez_compressed(path, meta=json.dumps(meta), **arrs)
     print("saved", path, {k: v.shape for k, v in arrs.items()})
@@ -51,6 +52,8 @@ def load(name):
     d = dict(meta=meta, inp=z["inp"],
              obs=[z[f"obs_{i}"] for i in range(R)], clean=[z[f"clean_{i}"] for i in range(R)],
              gt_comm={k[5:].replace("_to_", "->"): z[k] for k in z.files if k.startswith("comm_")})
+    if "drive" in z.files:
+        d["drive"] = z["drive"]
     return d
 
 
@@ -150,7 +153,8 @@ def make_mrnn(variant="comm", n_trials=1500, n=64, R=3, T=60, sub=10, rank=2, g=
         np.savez_compressed(path, **{f"clean_{i}": r.astype(np.float32) for i, r in enumerate(rates)},
                             **{f"obs_{i}": o for i, o in enumerate(spikes)})
         print("saved", path); return path
-    return save(f"mrnn_{variant}", spikes, rates, inp, {k: binm(v) for k, v in msg.items()}, meta)
+    extra = {"drive": binm(z)} if variant == "common" else {}
+    return save(f"mrnn_{variant}", spikes, rates, inp, {k: binm(v) for k, v in msg.items()}, meta, extra)
 
 
 if __name__ == "__main__":

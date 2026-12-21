@@ -42,3 +42,17 @@ effect variance, test ELBO terms. `synth.py silence:<variant>:<s>` reruns the si
 silenced (same random draws); `perturb_eval.py` compares in-silico silencing (all channels leaving s zeroed) with it.
 `--pert_train s:frac` trains with frac of train trials replaced by silenced-s trials (channels out of s zeroed on them).
 Grids `step2` (87 runs), `step2b` (16 runs); figure `analyze_step2.py` → `D:/.../runs/step2_summary.png`.
+
+## Step 3 (inferred inputs)
+`--u_inf n` adds n inferred input dims per region: a per-region GRU (`--u_enc causal|bidir`, `--u_hidden`) on that
+region's held-in observations → Gaussian q(u_t), learned per-region Gaussian prior, KL summed over t·dims weighted
+by `--beta_u` (same warm-up as `--kl_warm`); inferred inputs are concatenated to the task inputs.
+`--no_task_inp` withholds the known inputs. Metrics: `u_nats_per_bin`, `test_klu`, `u_recovery` (CV ridge R² of
+true own input / hidden common drive / source input from each region's posterior-mean inputs). `synth.py` now
+saves the hidden common drive. Grid `step3` (112 runs: A ladder with task inputs withheld, B β_u 0.1/10,
+C known+inferred, D bidirectional encoder); figure `analyze_step3.py` → `D:/.../runs/step3_summary.png`.
+Result (v1): inputs work on evidence→motor (own input R² 0.54, fit 0.99, reliance kept), but on the RNNs no β_u
+gives useful inputs — β_u=1 closes them (≈0.008 nats/bin), β_u=0.1 overfits (val R² < 0), β_u=10 collapses the
+whole model. With task inputs withheld, comm reliance falls 0.8→0.1 and silencing gains to ≈0.05 because the
+source region itself is unmodelled. Known+inferred ≈ step 2 (inputs stay closed); the hidden common drive still
+produces false reliance (≈0.1).

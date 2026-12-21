@@ -25,7 +25,8 @@ def load_run(rd, d):
     obs_dims = [o.shape[-1] for o in d["obs"]]
     m = MRgnODE(obs_dims, d["inp"].shape[-1], mode=a["mode"], d=a["d"], comm_dim=a["comm_dim"], hidden=a["hidden"],
                 ic_bins=a["ic_bins"], likelihood=a["likelihood"], use_comm=not a["no_comm"], vi=bool(a["vi"]),
-                msg=a.get("msg", "gated"), msg_ib=a.get("msg_ib", 0.0), tau_k=a.get("tau_k", 0.02)).to(dev)
+                msg=a.get("msg", "gated"), msg_ib=a.get("msg_ib", 0.0), tau_k=a.get("tau_k", 0.02),
+                u_inf=a.get("u_inf", 0), u_enc=a.get("u_enc", "causal")).to(dev)
     m.load_state_dict(torch.load(os.path.join(rd, "model.pt"), map_location=dev))
     m.eval(); m.n_samp = a.get("n_samp", 10)
     rng = np.random.default_rng(1234)
@@ -58,6 +59,8 @@ def main(patterns):
                                clean[te], pert)
             d, obs, inp, clean, pert = cache[data]
             m, held_in, a = load_run(rd, d)
+            if a.get("no_task_inp"):
+                inp = torch.zeros_like(inp)
             base = predict(m, obs, inp, held_in)
             res = {}
             for s, cp in pert.items():
