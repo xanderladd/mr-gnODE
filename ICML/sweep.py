@@ -170,6 +170,8 @@ for d in ["evmotor", "mrnn_chain", "mrnn_common"]:   # anchors = dedicated fits 
         for s in [0, 1]:
             S4D.append(dict(data=d, seed=s, label=f"fixed_bu{bu}_bm0.0316", extra=YB + ["--beta_u", bu, "--msg_ib", "0.0316"]))
 GRIDS["step4d"] = S4D
+GRIDS["step4e"] = [dict(j, extra=[x if x != "ar1" or j["extra"][i - 1] != "--msg_prior" else "ar1n"
+                                    for i, x in enumerate(j["extra"])]) for j in S4D]   # 4d with zero-floor ar1n message code
 
 
 SELF = []                          # self-recovery: data from the model class itself (synth_self.py)
@@ -188,6 +190,15 @@ for d in ["self_chain", "self_nocomm"]:
             SELF_IC.append(dict(data=d, seed=0, label=f"known_ic{ic}{'_nocomm' if nc else ''}",
                                 extra=["--vi", "1", "--ic_bins", ic] + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
 GRIDS["self_ic"] = SELF_IC
+CEIL_OURS = []                     # MR-gnODE runs scored against the identifiability ceilings (20-bin IC window)
+for d in ["evmotor", "mrnn_chain", "mrnn_comm", "mrnn_common", "mrnn_nocomm"]:
+    for nc in [False, True]:
+        for s in [0, 1]:
+            tail = ["--ic_bins", "20"] + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])
+            CEIL_OURS.append(dict(data=d, seed=s, label=f"known{'_nocomm' if nc else ''}", extra=["--vi", "1"] + tail))
+            CEIL_OURS.append(dict(data=d, seed=s, label=f"inferred{'_nocomm' if nc else ''}",
+                                  extra=U + ["--no_task_inp", "--u_prior", "ar1"] + tail))
+GRIDS["ceil"] = CEIL_OURS
 MRNN_IC = []                       # same IC-window test on the hand-built RNNs (known inputs)
 for d in ["mrnn_chain", "mrnn_comm", "mrnn_common"]:
     for ic in ["20", "60"]:

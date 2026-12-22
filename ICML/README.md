@@ -99,3 +99,39 @@ trade-off axis (state absorbs slow shared signal → messages distribute it).
 **step4d** (AR(1) tau floor removed): YOTO now matches dedicated anchors on evmotor (reliance .62 vs .63/.64) and all
 four rules pick correct settings there; on the RNNs (inputs inferred) messages stay unused, YOTO fit ~0.1 below
 dedicated, and unused message channels still report ~5 nats/bin (accounting artifact, open).
+
+## Step 4e and identifiability ceilings (2026-12-21)
+
+**Message cost floor fixed (`--msg_prior ar1n`).** With `ar1` the learned white channel noise could not match the
+learned AR(1) prior, so EVERY channel paid ~0.85 nats/bin at every price, dead or not. `ar1n` makes the channel noise
+itself AR(1) with unit innovations and the same coefficient as the prior; q and p then share a covariance and the KL is
+exactly 0.5 Σ(Δ_t − aΔ_{t−1})² (checked against the exact Gaussian KL), so a constant channel costs 0. Step 4e = step 4d
+with `ar1n`: dead-channel nats 0.83–0.89 → 0.000 on the RNNs; evmotor unchanged; YOTO vs dedicated fit gap 0.03–0.045.
+At near-free message prices the RNN channels still carry 17–40 nats/bin with reliance ≤ 0.04: the latent effect goes
+into directions the target ignores (rate-space effect equal to the 0-nat channels'). Every rate-space measure ignores
+it, so messages are judged in rate space (ceil_score.py) rather than by charging for the effect in training.
+
+**Ceilings** (outputs in D:/mr-gnODE/ICML/ceilings):
+- `ceil_oracle.py`: supervised bidirectional GRU trained on the GT (rates, inputs, drive) from the same held-in
+  neurons = data limit for fit and input recovery.
+- `truth_class.py`: the generator's own family (RNN: all 6 rank-2 links + an inferred shared drive; evmotor: two
+  LSTMs, 1-D message each way), refit to the same data from the TRUE parameters (`--init gt`) and from a random start.
+- `ceil_score.py`: one rate-space scorer for every model (fit, reliance, silencing, centred rate-space effectome,
+  message recovery), so measures and ceilings are computed identically.
+- `ceil_report.py`: fractions-of-ceiling heatmap (`ceil_fractions.png`) and the band figure (`ceil_band.png`).
+  Ours = sweep grid `ceil` (20-bin IC window, L1 lin, known/inferred inputs, with/without comm, 2 seeds).
+
+**Findings.**
+1. Random-start true-family fits overfit/underfit (known-input RNN fits 0.65–0.77, below ours) - optimisation
+   limited; the true start removes that.
+2. Structure is a BAND, not a point: on the RNNs the true-start and random-start fits reach the same validation ELBO
+   (inputs inferred: Δ ≈ 3e-5 per entry) with reliance 0.53–0.58 vs 0.03–0.04. With inputs inferred, "inputs explain
+   everything" is as good an explanation of the data as the true communication; our model (reliance 0.06–0.10) sits at
+   the low end of that band. This is an identifiability limit of likelihood, not (only) a model failure.
+3. Known inputs: chain B→C (B has private inputs = an instrument) is partly identifiable: band 0.30–0.81, ours 0.39.
+   comm B→C (B has no private input): band −0.05–0.68, ours 0.01-0.03, and the data slightly PREFER the random-start
+   structure (ΔELBO −1.3e-3) - relayed vs direct A→C is not identifiable without an instrument.
+4. Fractions where a single ceiling is meaningful: evmotor 0.8–1.0 on all measures; RNN known-input fit 0.92–0.97;
+   inferred-input recovery 0.86–0.88 of the own-region oracle (input recovery is near its data limit).
+5. Known-input MR-gnODE has no pathway for an unobserved common drive: mrnn_common fit 0.08 vs oracle 0.85
+   (inferred: 0.75 of oracle). False reliance on common/nocomm stays ≤ 0.05.

@@ -53,7 +53,7 @@ def get_args(argv=None):
                     "from the encoders each step; training loss only on hidden entries + held-out neurons")
     ap.add_argument("--yoto", type=int, default=0, help="price-conditioned training: per-trial log10 beta_u, log10 "
                     "beta_m drawn uniformly from --lbu/--lbm and given to the model; one fit covers the price box")
-    ap.add_argument("--msg_prior", default="unit", choices=["unit", "ar1"], help="message info code (ar1 = same as inputs)")
+    ap.add_argument("--msg_prior", default="unit", choices=["unit", "ar1", "ar1n"], help="message info code (ar1 = same as inputs; ar1n = AR(1) noise, zero floor)")
     ap.add_argument("--lbu", default="-1,1.5", help="log10 beta_u range (yoto)")
     ap.add_argument("--lbm", default="-2,1.5", help="log10 beta_m range (yoto; message info price)")
     ap.add_argument("--beta_u", type=float, default=1.0, help="KL weight of inferred inputs")

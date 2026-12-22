@@ -58,7 +58,7 @@ def load(name):
 
 
 # ----------------------------------------------------------------------------- evidence -> motor
-def make_evmotor(n_trials=1500, noise=0.025, seed=0):
+def make_evmotor(n_trials=1500, noise=0.025, seed=0, silence=None):
     sys.path.insert(0, REPO)
     import utils as U
     from models.motor_rnn import MultiRegionRNN
@@ -66,12 +66,18 @@ def make_evmotor(n_trials=1500, noise=0.025, seed=0):
     gt = MultiRegionRNN(64, 64).to(dev)
     gt.load_state_dict(torch.load(os.path.join(REPO, "cache/decision_motor_rnn/model.pt"), map_location=dev))
     gt.eval()
+    if silence == 0:   # perturbation: the evidence -> motor message is zeroed (same seed: same task and initial states)
+        gt.communication.register_forward_hook(lambda mod, i, o: o * 0)
     torch.manual_seed(seed)
     with torch.no_grad():
         # same task generator and defaults the workshop used via extract_trajectories (coherence .8, noise .5)
         task = U.generate_task_data(n_trials, 30)
         out = gt(task["evidence"])
     ev, mo = out["evidence_states"].cpu().numpy(), out["motor_states"].cpu().numpy()
+    if silence is not None:
+        path = os.path.join(SYNTH, f"evmotor_silence{silence}.npz")
+        np.savez_compressed(path, clean_0=ev.astype(np.float32), clean_1=mo.astype(np.float32))
+        print("saved", path); return path
     rng = np.random.default_rng(seed)
     obs = [ev + noise * rng.standard_normal(ev.shape), mo + noise * rng.standard_normal(mo.shape)]
     inp = np.zeros((n_trials, 30, 2, 2), np.float32)
@@ -83,11 +89,9 @@ def make_evmotor(n_trials=1500, noise=0.025, seed=0):
 
 
 # ----------------------------------------------------------------------------- multi-region rate RNN
-def make_mrnn(variant="comm", n_trials=1500, n=64, R=3, T=60, sub=10, rank=2, g=0.9,
-              comm_gain=2.0, proc_noise=0.05, base_hz=15.0, seed=0, silence=None):
-    """Rate RNN, 1 ms Euler steps (tau = 10 ms), binned to 10 ms. Spikes ~ Poisson(rate * 0.01 s)."""
+def mrnn_params(variant, n=64, R=3, rank=2, g=0.9, comm_gain=2.0, seed=0):
+    """the generator's parameters (deterministic in seed; identical across variants except which links exist)."""
     rng = np.random.default_rng(seed)               # connectivity identical across variants
-    dt_tau = 0.1
     J = [g * rng.standard_normal((n, n)) / np.sqrt(n) for _ in range(R)]
     m = rng.standard_normal((n, 1)); J[0] = J[0] + 0.9 * (m @ m.T) / n      # slow mode in A
     links = {(0, 1): None, (1, 2): None} if variant in ("comm", "chain") else {}
@@ -98,6 +102,14 @@ def make_mrnn(variant="comm", n_trials=1500, n=64, R=3, T=60, sub=10, rank=2, g=
     Bin = [rng.standard_normal((n, 2)) for _ in range(R)]
     Bz = [rng.standard_normal((n, 2)) for _ in range(R)]
     C = [0.8 * rng.standard_normal((n, n)) / np.sqrt(n) for _ in range(R)]
+    return J, links, Bin, Bz, C
+
+
+def make_mrnn(variant="comm", n_trials=1500, n=64, R=3, T=60, sub=10, rank=2, g=0.9,
+              comm_gain=2.0, proc_noise=0.05, base_hz=15.0, seed=0, silence=None):
+    """Rate RNN, 1 ms Euler steps (tau = 10 ms), binned to 10 ms. Spikes ~ Poisson(rate * 0.01 s)."""
+    dt_tau = 0.1
+    J, links, Bin, Bz, C = mrnn_params(variant, n, R, rank, g, comm_gain, seed)
     b = np.log(base_hz)
 
     rng = np.random.default_rng(seed + 1 + {"comm": 0, "nocomm": 100, "common": 200, "chain": 300}[variant])
@@ -163,6 +175,7 @@ if __name__ == "__main__":
     a = ap.parse_args()
     for w in a.which:
         if w.startswith("silence"):          # e.g. silence:chain:1  -> mrnn_chain with region 1's outputs silenced
-            _, v, r = w.split(":"); make_mrnn(v, silence=int(r))
+            _, v, r = w.split(":")
+            make_evmotor(silence=int(r)) if v == "evmotor" else make_mrnn(v, silence=int(r))
         else:
             make_evmotor() if w == "evmotor" else make_mrnn(w)

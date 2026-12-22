@@ -90,7 +90,9 @@ class MRgnODE(nn.Module):
         # price conditioning (YOTO-style): the information prices (log beta_u, log beta_m), scaled to [-1,1], are given
         # to the dynamics (constant input channels), the input encoder and a per-channel message gain
         self.P = price_dim
-        self.msg_prior = msg_prior     # message info cost: "unit" = KL to N(0,1) per bin; "ar1" = learned AR(1) code
+        self.msg_prior = msg_prior     # message info cost: "unit" = KL to N(0,1) per bin; "ar1" = learned AR(1) code;
+        # "ar1n" = AR(1) channel noise with unit innovations and an AR(1) prior of the same covariance: the KL is only
+        # the unpredictable part of the code, 0.5*sum (d_t - a d_{t-1})^2, so a constant (dead) channel costs 0 nats
         self.price_default = None      # [P] used when forward gets no price (evaluation at a chosen price)
         self.u_cut = None              # forecasting: inferred inputs after bin u_cut replaced by the prior prediction
         pairs = [(s, t) for s in range(R) for t in range(R) if s != t]     # same channel order as original
@@ -125,10 +127,11 @@ class MRgnODE(nn.Module):
             if msg == "phik":   # stable diagonal LTI filter, a = exp(-dt/tau), tau = 2ms + softplus(.)
                 self.k_raw = nn.Parameter(torch.full((self.C, 1, comm_dim), math.log(math.expm1(tau_k - 0.002))))
         self.read = nn.ModuleList([GLinear(R, d, H // 2), GLinear(R, H // 2, self.nmax)])
-        if msg_prior == "ar1" and msg != "gated":   # same coding scheme as the inferred inputs (fair nats)
+        if msg_prior in ("ar1", "ar1n") and msg != "gated":   # same coding scheme as the inferred inputs (fair nats)
             self.m_prior_mu = nn.Parameter(torch.zeros(self.C, 1, 1, comm_dim))
-            self.m_prior_lv = nn.Parameter(torch.zeros(self.C, 1, 1, comm_dim))
             self.m_tau_raw = nn.Parameter(torch.full((self.C, 1, 1, comm_dim), math.log(math.expm1(u_tau - TAU_MIN))))
+        if msg_prior == "ar1" and msg != "gated":
+            self.m_prior_lv = nn.Parameter(torch.zeros(self.C, 1, 1, comm_dim))
             # learned channel noise (log-variance) per channel/dim, like the inputs' posterior variance:
             # a nearly noiseless channel is one parameter away; its cost is still charged by the KL
             self.m_lv = nn.Parameter(torch.full((self.C, 1, comm_dim), -2.0))
@@ -229,6 +232,9 @@ class MRgnODE(nn.Module):
             pg = g2[0].exp()
         if self.msg_prior == "ar1" and self.msg != "gated":
             mlv = (self.m_lv + (g2[1] if self.P else 0.0)).clamp(-8, 4)                 # [C,B or 1,k]
+        am, eps = None, None
+        if self.msg_prior == "ar1n" and self.msg != "gated":
+            am = ar_coef(self.m_tau_raw)[:, :, 0]                                       # [C,1,k]
         for t in range(T):
             if self.msg == "gated":
                 e = torch.tanh(torch.baddbmm(c2r_w[0][1], m, c2r_w[0][0]))
@@ -252,17 +258,26 @@ class MRgnODE(nn.Module):
                 if pg is not None:
                     ph = ph * pg
                 if self.msg_ib > 0:      # Gaussian channel, unit noise: info cost 0.5|phi|^2 nats (KL to N(0,1))
-                    if self.msg_prior == "ar1":
+                    if self.msg_prior in ("ar1", "ar1n"):
                         PH.append(ph)
                     else:
                         msg_cost = msg_cost + 0.5 * (ph ** 2).sum(-1)       # [C,B]
                     if noisy:
-                        ph = ph + (torch.randn_like(ph) if mlv is None else (0.5 * mlv).exp() * torch.randn_like(ph))
+                        if am is not None:   # AR(1) noise, unit innovations, stationary start
+                            eps = torch.randn_like(ph) / (1 - am * am).sqrt() if eps is None else am * eps + torch.randn_like(ph)
+                            ph = ph + eps
+                        else:
+                            ph = ph + (torch.randn_like(ph) if mlv is None else (0.5 * mlv).exp() * torch.randn_like(ph))
                 m = a * m + (1 - a) * ph if self.msg == "phik" else ph
             Hs.append(h); Ms.append(m); Es.append(e)                        # readout after the update
         if PH:
             P_ = torch.stack(PH, 2)                                         # [C,B,T,k] channel means, unit noise
-            msg_cost = ar1_kl(P_, mlv[:, :, None].expand_as(P_), self.m_prior_mu, self.m_prior_lv, self.m_tau_raw)   # [C,B]
+            if am is not None:   # KL between Gaussian processes of equal covariance = Mahalanobis of the mean gap
+                a4, dlt = am[:, :, None], P_ - self.m_prior_mu
+                msg_cost = 0.5 * ((1 - a4 * a4) * dlt[:, :, :1] ** 2).sum((-1, -2)) + \
+                    0.5 * ((dlt[:, :, 1:] - a4 * dlt[:, :, :-1]) ** 2).sum((-1, -2))
+            else:
+                msg_cost = ar1_kl(P_, mlv[:, :, None].expand_as(P_), self.m_prior_mu, self.m_prior_lv, self.m_tau_raw)   # [C,B]
         Hst = torch.stack(Hs, 2)                                            # [R,B,T,d]
         z = self.read[1](self.read[0](Hst.reshape(self.R, B * T, self.d)))
         y = z.reshape(self.R, B, T, self.nmax).permute(1, 2, 0, 3)          # [B,T,R,n]
