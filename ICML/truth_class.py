@@ -152,10 +152,63 @@ class TrueEvMotor(nn.Module):
         return 0.5 * (lv + (y - obs) ** 2 / lv.exp())
 
 
+class TrueRelay(nn.Module):
+    """IRCB-26 Relay-Decision family: R = RNNCell(evidence) -> 2-D linear message -> D = RNNCell; states observed
+    with Gaussian noise; h0 = 0 (as in the DGN). Channel 1 (D -> R feedback) is absent in the GT (zero at gt start)."""
+    def __init__(self, nobs, u_dim, known, n=256, noise=0.01, **_):
+        super().__init__()
+        self.R, self.n, self.known, self.u_dim = 2, n, known, u_dim
+        self.lik = "gaussian"
+        self.src, self.tgt = [0, 1], [1, 0]; self.C = 2
+        self.P = nn.RNNCell(u_dim + 2, n)
+        self.D = nn.RNNCell(2 + u_dim, n)
+        self.comm = nn.Linear(n, 2); self.back = nn.Linear(n, 2)
+        self.inf = None if known else Inferred(2 * nobs, 2 * u_dim)
+        self.obs_logvar = nn.Parameter(torch.full((2, nobs), 2 * math.log(noise)))
+
+    def forward(self, obs, inp, held_in, cmask=None, sample=False):
+        B, T, R, nobs = obs.shape
+        vis = obs * held_in[None, None]
+        kl = obs.new_zeros(B)
+        U = inp
+        if self.inf is not None:
+            z, kl = self.inf(vis.reshape(B, T, -1), sample)
+            U = z.reshape(B, T, 2, self.u_dim)
+        cm = obs.new_ones(2) if cmask is None else cmask.to(obs)
+        hp, hd = obs.new_zeros(B, self.n), obs.new_zeros(B, self.n)
+        back = obs.new_zeros(B, 2)
+        H0, H1, Es = [], [], []
+        for t in range(T):
+            hp = self.P(torch.cat([U[:, t, 0], back], -1), hp)
+            msg = self.comm(hp) * cm[0]
+            hd = self.D(torch.cat([msg, U[:, t, 1]], -1), hd)
+            back = self.back(hd) * cm[1]
+            H0.append(hp); H1.append(hd); Es.append(torch.stack([msg, back], 1))
+        y = torch.stack([torch.stack(H0, 1), torch.stack(H1, 1)], 2)                  # [B,T,2,n]
+        return dict(y=y, kl=kl, e=torch.stack(Es, 1))                                 # e [B,T,C,2]
+
+    def rate(self, y):
+        return y
+
+    def nll(self, y, obs):
+        lv = self.obs_logvar[None, None]
+        return 0.5 * (lv + (y - obs) ** 2 / lv.exp())
+
+
 @torch.no_grad()
 def init_gt(m, name):
     """start the family at the generator's true parameters (absent links and drives at their true value 0); the
     fit then only refines them on the data: estimation error without optimisation error. Encoders start random."""
+    if name.startswith("relay"):
+        import dgn_relay
+        w = dgn_relay.load_weights()
+        for cell, a in ((m.P, "P"), (m.D, "D")):
+            cell.weight_ih.zero_(); cell.weight_ih[:, :2] = w[a]["weight_ih"]
+            for k in ("weight_hh", "bias_ih", "bias_hh"):
+                getattr(cell, k).copy_(w[a][k])
+        m.comm.weight.copy_(w["P"]["out_w"]); m.comm.bias.copy_(w["P"]["out_b"])
+        m.back.weight.zero_(); m.back.bias.zero_()
+        return
     if name == "evmotor":
         from paths import REPO
         g = torch.load(os.path.join(REPO, "cache/decision_motor_rnn/model.pt"), map_location="cpu")
@@ -188,6 +241,8 @@ def build(name, d, known, ic_bins):
     u_dim = d["inp"].shape[-1]
     if name == "evmotor":
         return TrueEvMotor(nobs, u_dim, known, ic_bins=ic_bins)
+    if name.startswith("relay"):
+        return TrueRelay(nobs, u_dim, known, noise=d["meta"]["noise"])
     return TrueMRNN(len(d["obs"]), nobs, u_dim, known, ic_bins=ic_bins,
                     mean_count=float(np.mean([o.mean() for o in d["obs"]])))
 
@@ -204,10 +259,12 @@ def main():
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--heldout", type=float, default=0.2)
     ap.add_argument("--init", default="random", choices=["random", "gt"])
+    ap.add_argument("--freeze", action="store_true", help="with --init gt: keep the dynamics at the true weights; train only the input encoder/prior and noise")
+    ap.add_argument("--freeze_open", action="store_true", help="with --freeze (relay): D's inferred-input weights learn too")
     a = ap.parse_args()
     torch.manual_seed(a.seed); np.random.seed(a.seed)
     known = a.inputs == "known"
-    out_dir = os.path.join(CEIL, f"truth{'gt' if a.init == 'gt' else ''}_{a.data}_{a.inputs}_s{a.seed}")
+    out_dir = os.path.join(CEIL, f"truth{'gt' if a.init == 'gt' else ''}{('frzo' if a.freeze_open else 'frz') if a.freeze else ''}_{a.data}_{a.inputs}_s{a.seed}")
     os.makedirs(out_dir, exist_ok=True)
     d = synth.load(a.data)
     sp = d["meta"]["splits"]
@@ -220,6 +277,13 @@ def main():
     if a.init == "gt":
         init_gt(m, a.data)
     m = m.to(dev)
+    if a.freeze:
+        for nm, p in m.named_parameters():
+            p.requires_grad_(nm.startswith("inf.") or nm.startswith("enc.") or nm in ("obs_logvar", "b"))
+        if a.freeze_open and hasattr(m, "D"):          # relay: D may also take its own inferred input (its process noise)
+            m.D.weight_ih.requires_grad_(True)
+            gm = torch.ones_like(m.D.weight_ih); gm[:, :2] = 0      # the true message weights stay fixed
+            m.D.weight_ih.register_hook(lambda g: g * gm)
     # same held-out neurons as MR-gnODE (train.py / perturb_eval.load_run: rng 1234)
     rng = np.random.default_rng(1234)
     held_in = torch.ones(obs.shape[2], obs.shape[3], device=dev)
@@ -231,7 +295,7 @@ def main():
         o = m(obs[idx], inp[idx], held_in, sample=sample)
         return m.nll(o["y"], obs[idx]).mean() + o["kl"].mean() / entries
 
-    opt = torch.optim.Adam(m.parameters(), a.lr)
+    opt = torch.optim.Adam([p for p in m.parameters() if p.requires_grad], a.lr)
     tr, va = np.array(sp["train"]), torch.tensor(sp["val"], device=dev)
     best, bad, t0 = 1e9, 0, time.time()
     for ep in range(a.epochs):
@@ -266,7 +330,7 @@ def main():
             return torch.cat([m(obs[te[i:i + 256]], inp[te[i:i + 256]], held_in)["e"]
                               for i in range(0, len(te), 256)]).cpu().numpy()
     res = score(pred, sig, m.src, m.tgt, d, a.data)
-    res.update(init=a.init, data=a.data, inputs=a.inputs, seed=a.seed, ic_bins=a.ic_bins, best_val=best, minutes=(time.time() - t0) / 60)
+    res.update(init=a.init + (("frzo" if a.freeze_open else "frz") if a.freeze else ""), data=a.data, inputs=a.inputs, seed=a.seed, ic_bins=a.ic_bins, best_val=best, minutes=(time.time() - t0) / 60)
     json.dump(res, open(os.path.join(out_dir, "result.json"), "w"), indent=1)
     print("RESULT", json.dumps({k: res[k] for k in ("fit", "reliance", "silence", "eff_cos", "eff_false", "msg_rec") if k in res}))
 

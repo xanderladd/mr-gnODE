@@ -29,11 +29,11 @@ LINKED = ["evmotor", "mrnn_chain", "mrnn_comm"]
 MEAS = ["fit", "input", "silence", "reliance", "effectome", "message"]
 
 
-def score_ours():
+def score_ours(prefix="ceil"):
     import torch, synth
     from perturb_eval import load_run
     from ceil_score import score_mrgnode
-    rds = [r for r in sorted(glob.glob(os.path.join(RUNS, "ceil_*"))) if os.path.exists(os.path.join(r, "metrics.json"))
+    rds = [r for r in sorted(glob.glob(os.path.join(RUNS, prefix + "_*"))) if os.path.exists(os.path.join(r, "metrics.json"))
            and not os.path.exists(os.path.join(r, "ceil_score.json"))]
     cache = {}
     for i, rd in enumerate(rds):

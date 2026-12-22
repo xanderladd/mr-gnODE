@@ -135,3 +135,32 @@ it, so messages are judged in rate space (ceil_score.py) rather than by charging
    inferred-input recovery 0.86–0.88 of the own-region oracle (input recovery is near its data limit).
 5. Known-input MR-gnODE has no pathway for an unobserved common drive: mrnn_common fit 0.08 vs oracle 0.85
    (inferred: 0.75 of oracle). False reliance on common/nocomm stays ≤ 0.05.
+
+## Tie robustness and the IRCB relay (2026-12-22)
+
+**Tie on the hand-built RNNs** (`tie_eval.py`, `ceilings/tie.png`; 2 true-start + 3 random-start true-family fits per
+condition, test ELBO with K=8 samples and held-out-neuron co-smoothing, paired per trial):
+- Inputs inferred: every random start lands in the same low-communication basin (reliance 0.02–0.04), true starts keep
+  0.47–0.58. Test ELBO favours the true start in 12/12 pairs but by only 1–2 nats/trial (~2 SE); co-smoothing favours
+  it by 3.5–6 nats/trial (~10x the true-start seed spread). Not an exact tie: an optimisation basin, and held-out
+  neurons detect it.
+- Inputs known: test ELBO favours the less-communicating random start by 7–11 nats/trial while co-smoothing is neutral
+  (likely IC-encoder/readout optimisation of the lr-1e-3 true-start fits; unchecked).
+
+**IRCB-26 Relay-Decision** (MR-LFADS benchmark family; `dgn_relay.py`). IRCB's release config retrained here (seeds 0, 42,
+`D:/mr-gnODE/ICML/dgn/gen_dgn.py`) does not learn the decision (accuracy <= 0.66; released D decodes it at 0.93–0.95).
+The released network's weights were recovered by regression from its near-noiseless test.h5 states (free-run R^2
+0.9998 on held-out trials); fresh trials recorded with them (`relay_n01/n05` = obs sd .01/.05; `relay_g*` Gaussian
+evidence; `relay_z05` without hidden noise), each with a silencing counterfactual. The message equals the evidence.
+- True family, inputs inferred: fits started AT the truth drift to reliance 0.27–0.36 (silencing gain 0.21–0.36;
+  random starts the same), and beat the frozen truth (reliance 1.03) on test ELBO and co-smoothing
+  (`ceilings/tie_relay.png`). Not the prior (same with Gaussian evidence), not the generator's hidden noise (same
+  without it), not D's private noise (truth + D's own input still loses). Inputs known: the true start keeps ~1.0.
+- `svi_check.py` (`ceilings/svi_relay_n05.png`): the truth's deficit shrinks 973 -> 487 -> 316 nats/trial (amortised ->
+  per-trial posterior -> IWAE K=64). Mostly an inference artefact: a mean-field bound charges an explanation whose
+  input uncertainty propagates through a message. Whether any deficit survives exact marginal likelihood is open.
+- MR-gnODE (`sweep.py relay`, scored in rate space): inputs known -> reliance 0.87–0.93, silencing 0.69–0.78, eff cos
+  1.0, but D fit 0.84 and message recovery 0.23–0.29 (the near-white message is not carried at full bandwidth). Inputs
+  inferred -> fit 0.998 with or without communication, reliance 0.04–0.07.
+- MR-LFADS's pass-decision fit used beta_u = 0.0075 and beta_m ~10x lower, chosen by held-out-neuron loss (paper
+  App. C.2): i.e. prices that favour messages, consistent with the proper ELBO not doing so by itself.

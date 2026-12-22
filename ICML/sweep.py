@@ -199,6 +199,15 @@ for d in ["evmotor", "mrnn_chain", "mrnn_comm", "mrnn_common", "mrnn_nocomm"]:
             CEIL_OURS.append(dict(data=d, seed=s, label=f"inferred{'_nocomm' if nc else ''}",
                                   extra=U + ["--no_task_inp", "--u_prior", "ar1"] + tail))
 GRIDS["ceil"] = CEIL_OURS
+RELAY = []                         # IRCB-26 Relay-Decision DGN re-recorded with known weights (dgn_relay.py)
+for d in ["relay_n01", "relay_n05"]:
+    for nc in [False, True]:
+        for s in [0, 1]:
+            tail = ["--ic_bins", "20"] + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])
+            RELAY.append(dict(data=d, seed=s, label=f"known{'_nocomm' if nc else ''}", extra=["--vi", "1"] + tail))
+            RELAY.append(dict(data=d, seed=s, label=f"inferred{'_nocomm' if nc else ''}",
+                              extra=U + ["--no_task_inp", "--u_prior", "ar1"] + tail))
+GRIDS["relay"] = RELAY
 MRNN_IC = []                       # same IC-window test on the hand-built RNNs (known inputs)
 for d in ["mrnn_chain", "mrnn_comm", "mrnn_common"]:
     for ic in ["20", "60"]:
