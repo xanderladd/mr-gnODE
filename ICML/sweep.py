@@ -256,6 +256,16 @@ W6 = [dict(data=d, seed=s, label=f"closed_lag0_sh{sh}", extra=INF + ["--u_enc", 
       for d in ["mrnn_common", "mrnn_nocomm", "mrnn_chain", "mrnn_comm"] for sh in ["0", "2"] for s in [0, 1, 2]
       if not (sh == "0" and s < 2)]          # closed_lag0_sh0 seeds 0-1 are already in W3
 GRIDS["ablate"] = GRIDS["ablate"] + W6
+# wave 7 (loop iteration 1): learned per-channel delay mixture (msg_lag 3) and neuron-level coordinated dropout
+# (train on held-out-neuron prediction = co-smoothing as the objective), each with / without the shared input
+W7 = []
+for d in ["mrnn_common", "mrnn_nocomm", "mrnn_chain", "mrnn_comm"]:
+    for s in [0, 1]:
+        for sh in ["0", "2"]:
+            W7.append(dict(data=d, seed=s, label=f"closed_lag3_sh{sh}", extra=INF + ["--u_enc", "closed", "--msg_lag", "3", "--u_shared", sh]))
+            W7.append(dict(data=d, seed=s, label=f"closedcd_lag2_sh{sh}", extra=INF + ["--u_enc", "closed", "--msg_lag", "2", "--u_shared", sh,
+                                                                                    "--cd", "0.3", "--cd_unit", "neuron"]))
+GRIDS["ablate"] = GRIDS["ablate"] + W7
 MRNN_IC = []                       # same IC-window test on the hand-built RNNs (known inputs)
 for d in ["mrnn_chain", "mrnn_comm", "mrnn_common"]:
     for ic in ["20", "60"]:

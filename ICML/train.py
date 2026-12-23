@@ -48,7 +48,8 @@ def get_args(argv=None):
     ap.add_argument("--u_inf", type=int, default=0, help="inferred input dims per region (step 3; 0 = off)")
     ap.add_argument("--u_enc", default="causal", choices=["causal", "bidir", "global", "closed"])
     ap.add_argument("--u_shared", type=int, default=0, help="dims of one inferred input shared by all regions (priced once)")
-    ap.add_argument("--msg_lag", type=int, default=2, choices=[0, 1, 2], help="message delay in steps (2 = legacy)")
+    ap.add_argument("--msg_lag", type=int, default=2, choices=[0, 1, 2, 3], help="message delay in steps (2 = legacy; 3 = learned mixture of 0/1/2)")
+    ap.add_argument("--cd_unit", default="entry", choices=["entry", "neuron"], help="coordinated dropout per entry, or whole neurons per trial")
     ap.add_argument("--u_prior", default="iid", choices=["iid", "ar1"], help="inferred-input prior")
     ap.add_argument("--u_tau", type=float, default=5.0, help="initial AR(1) prior time constant (bins)")
     ap.add_argument("--cd", type=float, default=0.0, help="coordinated dropout rate: fraction of held-in entries hidden "
@@ -309,7 +310,8 @@ def main(argv=None):
             price = 2 * (lp - plo) / (phi_ - plo) - 1
             wu, wm = 10 ** lp[:, 0], 10 ** lp[:, 1]
         if a.cd > 0:
-            keep = (torch.rand_like(s_obs) >= a.cd).float()
+            keep = (torch.rand_like(s_obs) >= a.cd).float() if a.cd_unit == "entry" else \
+                (torch.rand_like(s_obs[:, :1]) >= a.cd).float().expand_as(s_obs).contiguous()
             o = model(s_obs, s_inp, held_in, s_cm, cd_mask=keep / (1 - a.cd), price=price)
             lm = (model.obs_mask - held_in)[None, None] + held_in[None, None] * (1 - keep)
             loss = model.loss(o["y"], s_obs, lm)

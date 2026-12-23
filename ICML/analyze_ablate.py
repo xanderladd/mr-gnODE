@@ -39,7 +39,7 @@ def load():
         if not os.path.isdir(rd) or not os.path.exists(os.path.join(rd, "ceil_score.json")):
             continue
         b = os.path.basename(rd)[len("ablate_"):]
-        mt = re.match(r"(.+?)_(causal|global|known|closed)_lag(\d)(?:_sh(\d))?(_nocomm)?_s(\d)$", b)
+        mt = re.match(r"(.+?)_(causal|global|known|closed|closedcd)_lag(\d)(?:_sh(\d))?(_nocomm)?_s(\d)$", b)
         if not mt:
             continue
         sc = json.load(open(os.path.join(rd, "ceil_score.json")))

@@ -83,7 +83,8 @@ class MRgnODE(nn.Module):
         # msg_lag (non-gated messages): 2 = legacy (target at t sees source state t-2: message formed from the
         # pre-update state, applied next step); 1 = target at t sees source state t-1; 0 = same step (two-pass:
         # provisional update, messages from the provisional source states, final update with those messages)
-        assert msg_lag in (0, 1, 2) and (msg_lag == 2 or msg != "gated")
+        # 3 = learned per-channel mixture of delays 0/1/2 (softmax weights, lag_w)
+        assert msg_lag in (0, 1, 2, 3) and (msg_lag == 2 or msg != "gated")
         self.msg_lag = msg_lag
         self.u_inf, self.u_enc, self.u_task, self.u_prior = u_inf, u_enc, u_dim, u_prior
         self.ic_noise, self.enc_drop, self.vi = ic_noise, enc_drop, vi
@@ -107,6 +108,8 @@ class MRgnODE(nn.Module):
         self.u_cut = None              # forecasting: inferred inputs after bin u_cut replaced by the prior prediction
         pairs = [(s, t) for s in range(R) for t in range(R) if s != t]     # same channel order as original
         self.C = len(pairs)
+        if msg_lag == 3:
+            self.lag_logit = nn.Parameter(torch.zeros(self.C, 3))
         self.register_buffer("src", torch.tensor([p[0] for p in pairs]))
         self.register_buffer("tgt", torch.tensor([p[1] for p in pairs]))
         Tm = torch.zeros(R, self.C)
@@ -286,8 +289,14 @@ class MRgnODE(nn.Module):
         am, eps = None, None
         if self.msg_prior == "ar1n" and self.msg != "gated":
             am = ar_coef(self.m_tau_raw)[:, :, 0]                                       # [C,1,k]
+        if self.msg_lag == 3:
+            wl = torch.softmax(self.lag_logit, -1)[:, None, None, :]           # [C,1,1,3]
+            P1 = P2 = obs.new_zeros(self.C, B, self.k)
         for t in range(T):
-            if self.msg == "gated":
+            if self.msg_lag == 3:                                               # lagged part of this step's message
+                m_lag = wl[..., 1] * P1 + wl[..., 2] * P2
+                e = self.U_out(m_lag) * sgn
+            elif self.msg == "gated":
                 e = torch.tanh(torch.baddbmm(c2r_w[0][1], m, c2r_w[0][0]))
                 e = torch.baddbmm(c2r_w[1][1], e, c2r_w[1][0]) * sgn        # [C,B,d]
             else:
@@ -337,7 +346,10 @@ class MRgnODE(nn.Module):
                         else:
                             ph = ph + (torch.randn_like(ph) if mlv is None else (0.5 * mlv).exp() * torch.randn_like(ph))
                 m = a * m + (1 - a) * ph if self.msg == "phik" else ph
-                if self.msg_lag == 0:   # same step: redo this step's update with the message just formed
+                if self.msg_lag == 3:
+                    P2, P1 = P1, m
+                    m = wl[..., 0] * m + m_lag
+                if self.msg_lag in (0, 3):   # same step: redo this step's update with the message just formed
                     e = self.U_out(m) * sgn
                     cin = torch.matmul(Tmat, e.reshape(self.C, -1)).reshape(self.R, B, self.d)
                     hx = torch.cat([h_prev + cin, Ut], -1)
