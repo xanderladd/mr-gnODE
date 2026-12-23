@@ -244,6 +244,13 @@ for d in ["mrnn_common", "mrnn_chain", "mrnn_comm", "mrnn_nocomm", "relay_n05"]:
             W3.append(dict(data=d, seed=s, label=f"{enc}_lag{lag}_sh{sh}",
                            extra=INF + ["--u_enc", enc, "--msg_lag", lag, "--u_shared", sh]))
 GRIDS["ablate"] = GRIDS["ablate"] + W3
+# wave 5 (2026-12-23 morning): selection rule (closed-loop with vs without shared input, keep the better co-smoother)
+# on the relay (same-step messages) and a third seed on the RNN nets
+W5 = [dict(data="relay_n05", seed=s, label=f"closed_lag0_sh{sh}", extra=INF + ["--u_enc", "closed", "--msg_lag", "0", "--u_shared", sh])
+      for sh, s in [("2", 0), ("2", 1), ("0", 1)]]
+W5 += [dict(data=d, seed=2, label=f"closed_lag2_sh{sh}", extra=INF + ["--u_enc", "closed", "--msg_lag", "2", "--u_shared", sh])
+       for d in ["mrnn_common", "mrnn_nocomm", "mrnn_chain", "mrnn_comm"] for sh in ["0", "2"]]
+GRIDS["ablate"] = GRIDS["ablate"] + W5
 MRNN_IC = []                       # same IC-window test on the hand-built RNNs (known inputs)
 for d in ["mrnn_chain", "mrnn_comm", "mrnn_common"]:
     for ic in ["20", "60"]:

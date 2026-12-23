@@ -103,12 +103,16 @@ def plot_select(rows):
     import matplotlib; matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     nets = [("mrnn_common", "common drive\n(truth: no comm)"), ("mrnn_nocomm", "independent\n(truth: no comm)"),
-            ("mrnn_chain", "RNN chain\n(truth: comm)"), ("mrnn_comm", "RNN comm\n(truth: comm)")]
-    fig, ax = plt.subplots(1, 2, figsize=(10, 3.8))
+            ("mrnn_chain", "RNN chain\n(truth: comm)"), ("mrnn_comm", "RNN comm\n(truth: comm)"),
+            ("relay_n05", "IRCB relay\n(truth: comm)")]
+    # the true network's own reliance (frozen true weights, known inputs; ceilings/truthgtfrz_*_known_s0; relay: frozen truth)
+    truth = {"mrnn_common": 0.0, "mrnn_nocomm": 0.0, "mrnn_chain": 0.74, "mrnn_comm": 0.89, "relay_n05": 1.0}
+    fig, ax = plt.subplots(1, 2, figsize=(12, 3.9))
     out = {}
     for i, (d, _) in enumerate(nets):
-        a = {x["seed"]: x for x in rows if x["data"] == d and x["cell"] == "closed_lag2" and not x["nocomm"]}
-        b = {x["seed"]: x for x in rows if x["data"] == d and x["cell"] == "closed_lag2_sh2" and not x["nocomm"]}
+        lg = "lag0" if d == "relay_n05" else "lag2"       # relay: same-step messages
+        a = {x["seed"]: x for x in rows if x["data"] == d and x["cell"] == f"closed_{lg}" and not x["nocomm"]}
+        b = {x["seed"]: x for x in rows if x["data"] == d and x["cell"] == f"closed_{lg}_sh2" and not x["nocomm"]}
         ss = sorted(set(a) & set(b))
         dc = [1e3 * (b[k]["cos"] - a[k]["cos"]) for k in ss]
         pick = [b[k]["reliance"] if b[k]["cos"] > a[k]["cos"] else a[k]["reliance"] for k in ss]
@@ -119,6 +123,7 @@ def plot_select(rows):
             x = i + (j - 1) * 0.26
             ax[1].bar(x, np.mean(v), 0.24, color=c, label=lab if i == 0 else None)
             ax[1].scatter(x + np.linspace(-.05, .05, len(v)), v, color="#333333", s=9, zorder=3)
+        ax[1].plot([i - .42, i + .42], [truth[d]] * 2, color="#e08a1e", lw=2, label="true network" if i == 0 else None)
     ax[0].axhline(0, color="#555555", lw=1)
     ax[0].set_ylabel("co-smoothing gain from shared input\n(×10⁻³; > 0: keep the shared input)")
     ax[1].set_ylabel("reliance (fit lost when messages are cut)")

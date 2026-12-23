@@ -127,7 +127,7 @@ class TrueMRNN(nn.Module):
         U = inp
         ext = 0.0
         if self.inf is not None:
-            z, kl = self.inf(vis.reshape(B, T, -1), sample)
+            z, kl, _ = self.inf(vis.reshape(B, T, -1), sample)
             if not self.known:
                 U = z[..., self.drive:].reshape(B, T, R, self.u_dim)
             if self.drive:
@@ -178,7 +178,7 @@ class TrueEvMotor(nn.Module):
         kl = obs.new_zeros(B)
         U = inp
         if self.inf is not None:
-            z, kl = self.inf(vis.reshape(B, T, -1), sample)
+            z, kl, _ = self.inf(vis.reshape(B, T, -1), sample)
             U = z.reshape(B, T, 2, self.u_dim)
         cm = obs.new_ones(2) if cmask is None else cmask.to(obs)
         pos = obs.new_zeros(B, 2)
