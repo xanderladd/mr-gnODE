@@ -32,10 +32,11 @@ class Free(nn.Module):
 
     def forward(self, vis, sample):
         if self.fixed is not None:                     # IWAE: evaluate the model at a given input sample
-            return self.fixed, self.fixed.new_zeros(self.fixed.shape[0])
+            z0 = self.fixed.new_zeros(self.fixed.shape[0])
+            return self.fixed, z0, z0
         mu, lv = self.mu[self.idx], self.lv[self.idx].clamp(-8, 4)
         kl = ar1_kl(mu, lv, self.prior.pm, self.prior.plv, self.prior.tau_raw)
-        return (mu + (0.5 * lv).exp() * torch.randn_like(mu) if sample else mu), kl
+        return (mu + (0.5 * lv).exp() * torch.randn_like(mu) if sample else mu), kl, kl.new_zeros(kl.shape)
 
 
 def elbo(m, obs, inp, held_in, idx, k=K):

@@ -34,7 +34,7 @@ def held_mask(d, obs, frac=0.2):
 def eval_fit(rd, d, obs, inp, held_in, te):
     cfg = json.load(open(os.path.join(rd, "result.json")))
     known = cfg["inputs"] == "known"
-    m = build(cfg["data"], d, known, cfg["ic_bins"]).to(dev)
+    m = build(cfg["data"], d, known, cfg["ic_bins"], cfg.get("post", "open")).to(dev)
     m.load_state_dict(torch.load(os.path.join(rd, "model.pt"), map_location=dev)); m.eval()
     I = inp if known else torch.zeros_like(inp)
     ent = obs.shape[1] * obs.shape[2] * obs.shape[3]

@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from paths import RUNS
 import synth
 from train import pack, dev
-from model import GMLP, ar1_kl, TAU_MIN
+from model import GMLP, ar1_kl, ar_coef, TAU_MIN
 from ceil_score import score
 
 CEIL = os.path.join(os.path.dirname(RUNS), "ceilings")
@@ -42,7 +42,57 @@ class Inferred(nn.Module):
         z = self.out(self.rnn(vis)[0])
         mu, lv = z[..., :self.k], z[..., self.k:].clamp(-8, 4)
         kl = ar1_kl(mu, lv, self.pm, self.plv, self.tau_raw)          # [B]
-        return (mu + (0.5 * lv).exp() * torch.randn_like(mu) if sample else mu), kl
+        u = mu + (0.5 * lv).exp() * torch.randn_like(mu) if sample else mu
+        lpq = ar1_logp(u, self.pm, self.plv, self.tau_raw) - lognorm(u, mu, lv).sum((-1, -2))
+        return u, kl, lpq
+
+
+LOG2PI = math.log(2 * math.pi)
+
+
+def lognorm(x, m, lv):
+    return -0.5 * (lv + (x - m) ** 2 / lv.exp() + LOG2PI)
+
+
+def ar1_logp(u, pm, plv, tau_raw):
+    """log density of u [B,T,k] under the stationary AR(1) prior (mean pm, log-var plv), summed -> [B]."""
+    a = ar_coef(tau_raw)
+    lvs = plv + torch.log1p(-a * a)
+    return lognorm(u[:, :1], pm, plv).sum((-1, -2)) + lognorm(u[:, 1:], pm + a * (u[:, :-1] - pm), lvs).sum((-1, -2))
+
+
+class ClosedLoop(nn.Module):
+    """Closed-loop (state-feedback) posterior: q(u_t | data features_t, model state_{t-1}, controller memory).
+    A bidirectional GRU summarises all regions' held-in data; a controller GRUCell also reads the generator's
+    current state, so it can steer the inferred inputs to correct error the dynamics have accumulated (LFADS-style
+    controller). Prior: the same learned AR(1); KL per step given the sampled previous input (single-sample)."""
+    def __init__(self, nin, k, n_state, hidden=128, ch=128, tau=5.0):
+        super().__init__()
+        self.k = k
+        self.rnn = nn.GRU(nin, hidden, batch_first=True, bidirectional=True)
+        self.ctrl = nn.GRUCell(2 * hidden + n_state, ch)
+        self.out = nn.Linear(ch, 2 * k)
+        self.pm = nn.Parameter(torch.zeros(k)); self.plv = nn.Parameter(torch.zeros(k))
+        self.tau_raw = nn.Parameter(torch.full((k,), math.log(math.expm1(tau - TAU_MIN))))
+        self.ch = ch
+
+    def start(self, vis):
+        self.F = self.rnn(vis)[0]
+        return vis.new_zeros(vis.shape[0], self.ch)
+
+    def step(self, t, state, c, u_prev, sample):
+        c = self.ctrl(torch.cat([self.F[:, t], state], -1), c)
+        z = self.out(c)
+        mu, lv = z[:, :self.k], z[:, self.k:].clamp(-8, 4)
+        u = mu + (0.5 * lv).exp() * torch.randn_like(mu) if sample else mu
+        if u_prev is None:
+            pmu, plv = self.pm.expand_as(mu), self.plv.expand_as(mu)
+        else:
+            a = ar_coef(self.tau_raw)
+            pmu, plv = self.pm + a * (u_prev - self.pm), (self.plv + torch.log1p(-a * a)).expand_as(mu)
+        kl = 0.5 * (plv - lv + (lv.exp() + (mu - pmu) ** 2) / plv.exp() - 1).sum(-1)
+        lpq = (lognorm(u, pmu, plv) - lognorm(u, mu, lv)).sum(-1)
+        return u, c, kl, lpq
 
 
 def pairs(R):
@@ -155,37 +205,47 @@ class TrueEvMotor(nn.Module):
 class TrueRelay(nn.Module):
     """IRCB-26 Relay-Decision family: R = RNNCell(evidence) -> 2-D linear message -> D = RNNCell; states observed
     with Gaussian noise; h0 = 0 (as in the DGN). Channel 1 (D -> R feedback) is absent in the GT (zero at gt start)."""
-    def __init__(self, nobs, u_dim, known, n=256, noise=0.01, **_):
+    def __init__(self, nobs, u_dim, known, n=256, noise=0.01, post="open", **_):
         super().__init__()
-        self.R, self.n, self.known, self.u_dim = 2, n, known, u_dim
+        self.R, self.n, self.known, self.u_dim, self.post = 2, n, known, u_dim, post
         self.lik = "gaussian"
         self.src, self.tgt = [0, 1], [1, 0]; self.C = 2
         self.P = nn.RNNCell(u_dim + 2, n)
         self.D = nn.RNNCell(2 + u_dim, n)
         self.comm = nn.Linear(n, 2); self.back = nn.Linear(n, 2)
-        self.inf = None if known else Inferred(2 * nobs, 2 * u_dim)
+        self.inf = None if known else (ClosedLoop(2 * nobs, 2 * u_dim, 2 * n) if post == "closed" else Inferred(2 * nobs, 2 * u_dim))
         self.obs_logvar = nn.Parameter(torch.full((2, nobs), 2 * math.log(noise)))
 
     def forward(self, obs, inp, held_in, cmask=None, sample=False):
         B, T, R, nobs = obs.shape
         vis = obs * held_in[None, None]
-        kl = obs.new_zeros(B)
+        kl, lpq = obs.new_zeros(B), obs.new_zeros(B)
         U = inp
-        if self.inf is not None:
-            z, kl = self.inf(vis.reshape(B, T, -1), sample)
+        closed = self.inf is not None and self.post == "closed"
+        if self.inf is not None and not closed:
+            z, kl, lpq = self.inf(vis.reshape(B, T, -1), sample)
             U = z.reshape(B, T, 2, self.u_dim)
+        if closed:
+            c, u, Us = self.inf.start(vis.reshape(B, T, -1)), None, []
         cm = obs.new_ones(2) if cmask is None else cmask.to(obs)
         hp, hd = obs.new_zeros(B, self.n), obs.new_zeros(B, self.n)
         back = obs.new_zeros(B, 2)
         H0, H1, Es = [], [], []
         for t in range(T):
-            hp = self.P(torch.cat([U[:, t, 0], back], -1), hp)
+            if closed:
+                u, c, klt, lpt = self.inf.step(t, torch.cat([hp, hd], -1), c, u, sample)
+                kl, lpq = kl + klt, lpq + lpt
+                Ut = u.view(B, 2, self.u_dim); Us.append(Ut)
+            else:
+                Ut = U[:, t]
+            hp = self.P(torch.cat([Ut[:, 0], back], -1), hp)
             msg = self.comm(hp) * cm[0]
-            hd = self.D(torch.cat([msg, U[:, t, 1]], -1), hd)
+            hd = self.D(torch.cat([msg, Ut[:, 1]], -1), hd)
             back = self.back(hd) * cm[1]
             H0.append(hp); H1.append(hd); Es.append(torch.stack([msg, back], 1))
         y = torch.stack([torch.stack(H0, 1), torch.stack(H1, 1)], 2)                  # [B,T,2,n]
-        return dict(y=y, kl=kl, e=torch.stack(Es, 1))                                 # e [B,T,C,2]
+        return dict(y=y, kl=kl, lpq=lpq, e=torch.stack(Es, 1),                        # e [B,T,C,2]
+                    u=torch.stack(Us, 1) if closed else U)
 
     def rate(self, y):
         return y
@@ -236,13 +296,13 @@ def init_gt(m, name):
             m.Uc[c] = t(lk[0].T); m.V[c] = t(lk[1])
 
 
-def build(name, d, known, ic_bins):
+def build(name, d, known, ic_bins, post="open"):
     nobs = d["obs"][0].shape[-1]
     u_dim = d["inp"].shape[-1]
     if name == "evmotor":
         return TrueEvMotor(nobs, u_dim, known, ic_bins=ic_bins)
     if name.startswith("relay"):
-        return TrueRelay(nobs, u_dim, known, noise=d["meta"]["noise"])
+        return TrueRelay(nobs, u_dim, known, noise=d["meta"]["noise"], post=post)
     return TrueMRNN(len(d["obs"]), nobs, u_dim, known, ic_bins=ic_bins,
                     mean_count=float(np.mean([o.mean() for o in d["obs"]])))
 
@@ -261,10 +321,13 @@ def main():
     ap.add_argument("--init", default="random", choices=["random", "gt"])
     ap.add_argument("--freeze", action="store_true", help="with --init gt: keep the dynamics at the true weights; train only the input encoder/prior and noise")
     ap.add_argument("--freeze_open", action="store_true", help="with --freeze (relay): D's inferred-input weights learn too")
+    ap.add_argument("--post", default="open", choices=["open", "closed"], help="relay: open-loop (bidir GRU) or closed-loop (controller reads model state) input posterior")
+    ap.add_argument("--iwae", type=int, default=1, help="train on the K-sample importance-weighted bound (relay)")
     a = ap.parse_args()
     torch.manual_seed(a.seed); np.random.seed(a.seed)
     known = a.inputs == "known"
-    out_dir = os.path.join(CEIL, f"truth{'gt' if a.init == 'gt' else ''}{('frzo' if a.freeze_open else 'frz') if a.freeze else ''}_{a.data}_{a.inputs}_s{a.seed}")
+    tag = ("_cl" if a.post == "closed" else "") + (f"_iw{a.iwae}" if a.iwae > 1 else "")
+    out_dir = os.path.join(CEIL, f"truth{'gt' if a.init == 'gt' else ''}{('frzo' if a.freeze_open else 'frz') if a.freeze else ''}{tag}_{a.data}_{a.inputs}_s{a.seed}")
     os.makedirs(out_dir, exist_ok=True)
     d = synth.load(a.data)
     sp = d["meta"]["splits"]
@@ -273,7 +336,7 @@ def main():
     inp = torch.tensor(d["inp"], device=dev)
     if not known:
         inp = torch.zeros_like(inp)
-    m = build(a.data, d, known, a.ic_bins)
+    m = build(a.data, d, known, a.ic_bins, a.post)
     if a.init == "gt":
         init_gt(m, a.data)
     m = m.to(dev)
@@ -292,6 +355,12 @@ def main():
     entries = obs.shape[1] * obs.shape[2] * obs.shape[3]
 
     def loss_fn(idx, sample):
+        if sample and a.iwae > 1:          # importance-weighted bound, K samples per trial
+            K, B = a.iwae, len(idx)
+            ii = idx.repeat(K)
+            o = m(obs[ii], inp[ii], held_in, sample=True)
+            lw = (-(m.nll(o["y"], obs[ii])).sum((1, 2, 3)) + o["lpq"]).view(K, B)
+            return -(torch.logsumexp(lw, 0) - math.log(K)).mean() / entries
         o = m(obs[idx], inp[idx], held_in, sample=sample)
         return m.nll(o["y"], obs[idx]).mean() + o["kl"].mean() / entries
 
@@ -330,7 +399,7 @@ def main():
             return torch.cat([m(obs[te[i:i + 256]], inp[te[i:i + 256]], held_in)["e"]
                               for i in range(0, len(te), 256)]).cpu().numpy()
     res = score(pred, sig, m.src, m.tgt, d, a.data)
-    res.update(init=a.init + (("frzo" if a.freeze_open else "frz") if a.freeze else ""), data=a.data, inputs=a.inputs, seed=a.seed, ic_bins=a.ic_bins, best_val=best, minutes=(time.time() - t0) / 60)
+    res.update(post=a.post, iwae=a.iwae, init=a.init + (("frzo" if a.freeze_open else "frz") if a.freeze else ""), data=a.data, inputs=a.inputs, seed=a.seed, ic_bins=a.ic_bins, best_val=best, minutes=(time.time() - t0) / 60)
     json.dump(res, open(os.path.join(out_dir, "result.json"), "w"), indent=1)
     print("RESULT", json.dumps({k: res[k] for k in ("fit", "reliance", "silence", "eff_cos", "eff_false", "msg_rec") if k in res}))
 
