@@ -69,6 +69,7 @@ def main():
         if x["cell"].startswith("known"):
             print("known", x["cell"], x["seed"], "rel", round(x["reliance"], 3), "msg_rec", x["msg_rec"], "fit", round(x["fit"], 3))
     plot(rows)
+    plot_select(rows)
     plot(rows, W3NETS, W3CELLS, "ablate_wave3.png", "MR-gnODE, inputs inferred: does a shared input / closed-loop posterior remove false communication?")
 
 
@@ -95,6 +96,42 @@ def plot(rows, NETS=NETS, CELLS=CELLS, fn="ablate_summary.png", title=None):
                  "\n(bars = mean, dots = seeds; controls should stay at 0)", fontsize=10)
     fig.tight_layout()
     fig.savefig(os.path.join(RUNS, fn), dpi=130)
+
+
+def plot_select(rows):
+    """Selection rule: closed-loop encoder fit with and without the shared input; keep whichever co-smooths better."""
+    import matplotlib; matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    nets = [("mrnn_common", "common drive\n(truth: no comm)"), ("mrnn_nocomm", "independent\n(truth: no comm)"),
+            ("mrnn_chain", "RNN chain\n(truth: comm)"), ("mrnn_comm", "RNN comm\n(truth: comm)")]
+    fig, ax = plt.subplots(1, 2, figsize=(10, 3.8))
+    out = {}
+    for i, (d, _) in enumerate(nets):
+        a = {x["seed"]: x for x in rows if x["data"] == d and x["cell"] == "closed_lag2" and not x["nocomm"]}
+        b = {x["seed"]: x for x in rows if x["data"] == d and x["cell"] == "closed_lag2_sh2" and not x["nocomm"]}
+        ss = sorted(set(a) & set(b))
+        dc = [1e3 * (b[k]["cos"] - a[k]["cos"]) for k in ss]
+        pick = [b[k]["reliance"] if b[k]["cos"] > a[k]["cos"] else a[k]["reliance"] for k in ss]
+        out[d] = dict(seeds=ss, dcos=dc, rel_no=[a[k]["reliance"] for k in ss], rel_sh=[b[k]["reliance"] for k in ss], picked=pick)
+        ax[0].bar(i, np.mean(dc), 0.6, color="#9db8e8"); ax[0].scatter(i + np.linspace(-.1, .1, len(dc)), dc, color="#1b3f80", s=14, zorder=3)
+        for j, (v, c, lab) in enumerate([(out[d]["rel_no"], "#9db8e8", "closed-loop"), (out[d]["rel_sh"], "#e8b46d", "closed-loop + shared input"),
+                                         (pick, "#2a6fdb", "picked by co-smoothing")]):
+            x = i + (j - 1) * 0.26
+            ax[1].bar(x, np.mean(v), 0.24, color=c, label=lab if i == 0 else None)
+            ax[1].scatter(x + np.linspace(-.05, .05, len(v)), v, color="#333333", s=9, zorder=3)
+    ax[0].axhline(0, color="#555555", lw=1)
+    ax[0].set_ylabel("co-smoothing gain from shared input\n(×10⁻³; > 0: keep the shared input)")
+    ax[1].set_ylabel("reliance (fit lost when messages are cut)")
+    for a_ in ax:
+        a_.set_xticks(range(len(nets))); a_.set_xticklabels([l for _, l in nets], fontsize=8); a_.spines[["top", "right"]].set_visible(False)
+    ax[1].legend(fontsize=7, frameon=False, loc="upper left")
+    ax[0].set_title("does the shared input help co-smoothing?", fontsize=10)
+    ax[1].set_title("reliance with and without it, and the pick", fontsize=10)
+    fig.suptitle("MR-gnODE, inputs inferred, closed-loop encoder (dots = seeds)", fontsize=10)
+    fig.tight_layout(); fig.savefig(os.path.join(RUNS, "ablate_select.png"), dpi=130)
+    json.dump(out, open(os.path.join(RUNS, "ablate_select.json"), "w"), indent=1)
+    for d, v in out.items():
+        print("select", d, {k: np.round(x, 3).tolist() for k, x in v.items()})
 
 
 if __name__ == "__main__":
