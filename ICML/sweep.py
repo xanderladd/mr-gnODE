@@ -251,6 +251,11 @@ W5 = [dict(data="relay_n05", seed=s, label=f"closed_lag0_sh{sh}", extra=INF + ["
 W5 += [dict(data=d, seed=2, label=f"closed_lag2_sh{sh}", extra=INF + ["--u_enc", "closed", "--msg_lag", "2", "--u_shared", sh])
        for d in ["mrnn_common", "mrnn_nocomm", "mrnn_chain", "mrnn_comm"] for sh in ["0", "2"]]
 GRIDS["ablate"] = GRIDS["ablate"] + W5
+# wave 6: same-step messages with the closed-loop encoder on the RNN nets (one message-delay setting for IRCB)
+W6 = [dict(data=d, seed=s, label=f"closed_lag0_sh{sh}", extra=INF + ["--u_enc", "closed", "--msg_lag", "0", "--u_shared", sh])
+      for d in ["mrnn_common", "mrnn_nocomm", "mrnn_chain", "mrnn_comm"] for sh in ["0", "2"] for s in [0, 1, 2]
+      if not (sh == "0" and s < 2)]          # closed_lag0_sh0 seeds 0-1 are already in W3
+GRIDS["ablate"] = GRIDS["ablate"] + W6
 MRNN_IC = []                       # same IC-window test on the hand-built RNNs (known inputs)
 for d in ["mrnn_chain", "mrnn_comm", "mrnn_common"]:
     for ic in ["20", "60"]:

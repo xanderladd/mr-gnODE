@@ -70,6 +70,7 @@ def main():
             print("known", x["cell"], x["seed"], "rel", round(x["reliance"], 3), "msg_rec", x["msg_rec"], "fit", round(x["fit"], 3))
     plot(rows)
     plot_select(rows)
+    plot_select(rows, "lag0", "ablate_select_lag0.png")
     plot(rows, W3NETS, W3CELLS, "ablate_wave3.png", "MR-gnODE, inputs inferred: does a shared input / closed-loop posterior remove false communication?")
 
 
@@ -98,7 +99,7 @@ def plot(rows, NETS=NETS, CELLS=CELLS, fn="ablate_summary.png", title=None):
     fig.savefig(os.path.join(RUNS, fn), dpi=130)
 
 
-def plot_select(rows):
+def plot_select(rows, lag="lag2", fn="ablate_select.png"):
     """Selection rule: closed-loop encoder fit with and without the shared input; keep whichever co-smooths better."""
     import matplotlib; matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -110,7 +111,7 @@ def plot_select(rows):
     fig, ax = plt.subplots(1, 2, figsize=(12, 3.9))
     out = {}
     for i, (d, _) in enumerate(nets):
-        lg = "lag0" if d == "relay_n05" else "lag2"       # relay: same-step messages
+        lg = "lag0" if d == "relay_n05" else lag          # relay: always same-step messages
         a = {x["seed"]: x for x in rows if x["data"] == d and x["cell"] == f"closed_{lg}" and not x["nocomm"]}
         b = {x["seed"]: x for x in rows if x["data"] == d and x["cell"] == f"closed_{lg}_sh2" and not x["nocomm"]}
         ss = sorted(set(a) & set(b))
@@ -132,11 +133,12 @@ def plot_select(rows):
     ax[1].legend(fontsize=7, frameon=False, loc="upper left")
     ax[0].set_title("does the shared input help co-smoothing?", fontsize=10)
     ax[1].set_title("reliance with and without it, and the pick", fontsize=10)
-    fig.suptitle("MR-gnODE, inputs inferred, closed-loop encoder (dots = seeds)", fontsize=10)
-    fig.tight_layout(); fig.savefig(os.path.join(RUNS, "ablate_select.png"), dpi=130)
-    json.dump(out, open(os.path.join(RUNS, "ablate_select.json"), "w"), indent=1)
+    fig.suptitle("MR-gnODE, inputs inferred, closed-loop encoder, " + ("same-step messages" if lag == "lag0" else "messages delayed 2 steps")
+                 + " (relay: same step; dots = seeds)", fontsize=10)
+    fig.tight_layout(); fig.savefig(os.path.join(RUNS, fn), dpi=130)
+    json.dump(out, open(os.path.join(RUNS, fn.replace(".png", ".json")), "w"), indent=1)
     for d, v in out.items():
-        print("select", d, {k: np.round(x, 3).tolist() for k, x in v.items()})
+        print("select", lag, d, {k: np.round(x, 3).tolist() for k, x in v.items()})
 
 
 if __name__ == "__main__":
