@@ -46,7 +46,9 @@ def get_args(argv=None):
     ap.add_argument("--msg_ib", type=float, default=0.0, help="weight of the message information cost (unit-noise channel)")
     ap.add_argument("--tau_k", type=float, default=0.02, help="initial time constant of the phik message filter (s)")
     ap.add_argument("--u_inf", type=int, default=0, help="inferred input dims per region (step 3; 0 = off)")
-    ap.add_argument("--u_enc", default="causal", choices=["causal", "bidir"])
+    ap.add_argument("--u_enc", default="causal", choices=["causal", "bidir", "global", "closed"])
+    ap.add_argument("--u_shared", type=int, default=0, help="dims of one inferred input shared by all regions (priced once)")
+    ap.add_argument("--msg_lag", type=int, default=2, choices=[0, 1, 2], help="message delay in steps (2 = legacy)")
     ap.add_argument("--u_prior", default="iid", choices=["iid", "ar1"], help="inferred-input prior")
     ap.add_argument("--u_tau", type=float, default=5.0, help="initial AR(1) prior time constant (bins)")
     ap.add_argument("--cd", type=float, default=0.0, help="coordinated dropout rate: fraction of held-in entries hidden "
@@ -262,7 +264,7 @@ def main(argv=None):
                     ic_bins=a.ic_bins, likelihood=lik, use_comm=not a.no_comm,
                     ic_noise=a.ic_noise, enc_drop=a.enc_drop, vi=bool(a.vi),
                     msg=a.msg, msg_ib=a.msg_ib, tau_k=a.tau_k, u_inf=a.u_inf, u_enc=a.u_enc, u_prior=a.u_prior, u_tau=a.u_tau,
-                    price_dim=2 if a.yoto else 0, msg_prior=a.msg_prior).to(dev)
+                    price_dim=2 if a.yoto else 0, msg_prior=a.msg_prior, msg_lag=a.msg_lag, u_shared=a.u_shared).to(dev)
     model.n_samp = a.n_samp
     beta_t = torch.zeros((), device=dev)                    # KL weight, warmed up in place (graph-safe)
     ib_t = torch.zeros((), device=dev)                      # message-info weight, same warm-up

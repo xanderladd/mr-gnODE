@@ -208,6 +208,42 @@ for d in ["relay_n01", "relay_n05"]:
             RELAY.append(dict(data=d, seed=s, label=f"inferred{'_nocomm' if nc else ''}",
                               extra=U + ["--no_task_inp", "--u_prior", "ar1"] + tail))
 GRIDS["relay"] = RELAY
+# ---- 2026-12-22 overnight: input-encoder scope x message delay (inputs inferred)
+# enc: "causal" = own region, past only (default so far); "global" = all regions, bidirectional.
+# lag: 2 = legacy (target sees source t-2), 0 = same step.
+ABL = []
+INF = U + ["--no_task_inp", "--u_prior", "ar1", "--ic_bins", "20"] + RUNG3["L1_lin"]
+for d in ["relay_n05", "mrnn_chain", "mrnn_comm", "evmotor"]:
+    for enc in ["causal", "global"]:
+        for lag in ["2", "0"]:
+            for s in [0, 1, 2]:
+                ABL.append(dict(data=d, seed=s, label=f"{enc}_lag{lag}", extra=INF + ["--u_enc", enc, "--msg_lag", lag]))
+for d in ["relay_n05", "mrnn_chain", "mrnn_comm", "evmotor", "mrnn_nocomm", "mrnn_common"]:
+    for enc, lag in ([("global", "0")] if d in ("relay_n05", "mrnn_chain", "mrnn_comm", "evmotor") else [("causal", "2"), ("global", "0")]):
+        for s in [0, 1]:
+            ABL.append(dict(data=d, seed=s, label=f"{enc}_lag{lag}_nocomm",
+                            extra=INF + ["--u_enc", enc, "--msg_lag", lag, "--no-comm"]))
+    if d in ("mrnn_nocomm", "mrnn_common"):       # false-positive controls: comm model in both settings
+        for enc, lag in [("causal", "2"), ("global", "0")]:
+            for s in [0, 1]:
+                ABL.append(dict(data=d, seed=s, label=f"{enc}_lag{lag}", extra=INF + ["--u_enc", enc, "--msg_lag", lag]))
+for lag in ["1", "0"]:                            # known inputs: does the delay fix restore same-index message recovery?
+    for s in [0, 1]:
+        ABL.append(dict(data="relay_n05", seed=s, label=f"known_lag{lag}",
+                        extra=["--vi", "1", "--ic_bins", "20"] + RUNG3["L1_lin"] + ["--msg_lag", lag]))
+GRIDS["ablate"] = ABL
+# which change makes common drive look like communication? the two missing cells on the controls
+GRIDS["ablate"] = ABL + [dict(data=d, seed=s, label=f"{enc}_lag{lag}", extra=INF + ["--u_enc", enc, "--msg_lag", lag])
+                         for d in ["mrnn_common", "mrnn_nocomm"] for enc, lag in [("global", "2"), ("causal", "0")] for s in [0, 1]]
+# wave 3 (2026-12-23 early): shared input priced once (does false comm on common drive vanish?) and the closed-loop
+# input posterior (does the inference fix that closed the relay truth's gap help MR-gnODE?)
+W3 = []
+for d in ["mrnn_common", "mrnn_chain", "mrnn_comm", "mrnn_nocomm", "relay_n05"]:
+    for enc, lag, sh in [("global", "2", "2"), ("closed", "2", "0"), ("closed", "2", "2"), ("closed", "0", "0")]:
+        for s in [0, 1]:
+            W3.append(dict(data=d, seed=s, label=f"{enc}_lag{lag}_sh{sh}",
+                           extra=INF + ["--u_enc", enc, "--msg_lag", lag, "--u_shared", sh]))
+GRIDS["ablate"] = GRIDS["ablate"] + W3
 MRNN_IC = []                       # same IC-window test on the hand-built RNNs (known inputs)
 for d in ["mrnn_chain", "mrnn_comm", "mrnn_common"]:
     for ic in ["20", "60"]:

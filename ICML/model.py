@@ -76,17 +76,27 @@ class MRgnODE(nn.Module):
     def __init__(self, obs_dims, u_dim, mode="latent", d=32, comm_dim=32, hidden=32,
                  tau=0.01, tau_comm=0.01, dt=0.01, ic_bins=3, likelihood="gaussian", use_comm=True,
                  ic_noise=0.0, enc_drop=0.0, vi=False, msg="gated", msg_ib=0.0, tau_k=0.02,
-                 u_inf=0, u_enc="causal", u_hidden=64, u_prior="iid", u_tau=5.0, price_dim=0, msg_prior="unit"):
+                 u_inf=0, u_enc="causal", u_hidden=64, u_prior="iid", u_tau=5.0, price_dim=0, msg_prior="unit", msg_lag=2, u_shared=0):
         super().__init__()
         assert msg in ("gated", "lin", "rate", "phi", "phik")
         self.msg, self.msg_ib = msg, msg_ib
+        # msg_lag (non-gated messages): 2 = legacy (target at t sees source state t-2: message formed from the
+        # pre-update state, applied next step); 1 = target at t sees source state t-1; 0 = same step (two-pass:
+        # provisional update, messages from the provisional source states, final update with those messages)
+        assert msg_lag in (0, 1, 2) and (msg_lag == 2 or msg != "gated")
+        self.msg_lag = msg_lag
         self.u_inf, self.u_enc, self.u_task, self.u_prior = u_inf, u_enc, u_dim, u_prior
         self.ic_noise, self.enc_drop, self.vi = ic_noise, enc_drop, vi
         R = len(obs_dims)
         self.R, self.d, self.k, self.mode, self.ic_bins = R, d, comm_dim, mode, ic_bins
         self.obs_dims, self.nmax = list(obs_dims), max(obs_dims)
         self.tau, self.tau_comm, self.dt, self.lik, self.use_comm = tau, tau_comm, dt, likelihood, use_comm
-        self.U = self.nmax if mode == "legacy" else u_dim + u_inf + price_dim
+        self.U = self.nmax if mode == "legacy" else u_dim + u_inf + price_dim + u_shared
+        # u_shared: one inferred input shared by ALL regions (each region reads it with its own weights), priced ONCE.
+        # Without it, a drive common to R regions costs R x the nats as private inputs but once as a message, so the
+        # information price itself favours routing common drive through messages.
+        self.u_shared = u_shared
+        assert u_shared == 0 or u_inf > 0
         # price conditioning (YOTO-style): the information prices (log beta_u, log beta_m), scaled to [-1,1], are given
         # to the dynamics (constant input channels), the input encoder and a per-channel message gain
         self.P = price_dim
@@ -147,9 +157,25 @@ class MRgnODE(nn.Module):
         if u_inf:
             # step 3: inferred inputs u_t^r ~ q(u_t | region r's own held-in data, x_{1:t} (causal) or x_{1:T} (bidir)),
             # learned Gaussian prior per region/dim, KL charged per time step (train.py --beta_u)
-            bi = u_enc == "bidir"
-            self.u_rnn = nn.ModuleList(nn.GRU(self.nmax + price_dim, u_hidden, batch_first=True, bidirectional=bi) for _ in range(R))
-            self.u_out = GLinear(R, u_hidden * (2 if bi else 1), 2 * u_inf)
+            # u_enc "global": each region's input posterior reads ALL regions' held-in data (bidirectional)
+            bi = u_enc in ("bidir", "global")
+            nin = (R * self.nmax if u_enc == "global" else self.nmax) + price_dim
+            if u_enc == "closed":
+                # closed-loop (state-feedback) posterior: q(u_t | all regions' data features_t, model state h_{t-1}).
+                # A controller reads the generator's state each step, so it can correct error the dynamics have
+                # accumulated (inference error otherwise compounds through messages into integrating targets).
+                assert u_prior == "ar1"
+                self.u_rnn = nn.ModuleList([nn.GRU(R * self.nmax + price_dim, u_hidden, batch_first=True, bidirectional=True)])
+                self.u_ctrl = nn.GRUCell(2 * u_hidden + R * d, u_hidden)
+                self.u_out = nn.Linear(u_hidden, R * 2 * u_inf)
+            else:
+                self.u_rnn = nn.ModuleList(nn.GRU(nin, u_hidden, batch_first=True, bidirectional=bi) for _ in range(R))
+                self.u_out = GLinear(R, u_hidden * (2 if bi else 1), 2 * u_inf)
+            if u_shared:
+                self.s_rnn = nn.GRU(R * self.nmax + price_dim, u_hidden, batch_first=True, bidirectional=True)
+                self.s_out = nn.Linear(2 * u_hidden, 2 * u_shared)
+                self.s_prior_mu = nn.Parameter(torch.zeros(u_shared)); self.s_prior_lv = nn.Parameter(torch.zeros(u_shared))
+                self.s_tau_raw = nn.Parameter(torch.full((u_shared,), math.log(math.expm1(u_tau - TAU_MIN))))
             self.u_prior_mu = nn.Parameter(torch.zeros(R, 1, 1, u_inf))
             self.u_prior_lv = nn.Parameter(torch.zeros(R, 1, 1, u_inf))
             if u_prior == "ar1":   # LFADS-style AR(1) prior: u_t = a u_{t-1} + N(0, s^2(1-a^2)), tau = 1 + softplus (bins)
@@ -177,9 +203,23 @@ class MRgnODE(nn.Module):
             U = inp.permute(1, 2, 0, 3)
             if self.P:
                 U = torch.cat([U, price[None, None].expand(T, self.R, B, self.P)], -1)
-            if self.u_inf:
+            closed = self.u_inf and self.u_enc == "closed"
+            if closed:
+                vall = vis.reshape(B, T, -1)
+                if self.P:
+                    vall = torch.cat([vall, price[:, None].expand(B, T, self.P)], -1)
+                Fc = self.u_rnn[0](vall)[0]                                 # [B,T,2H]
+                kl_u, cst, u_prev, UM = obs.new_zeros(self.R, B), obs.new_zeros(B, self.u_ctrl.hidden_size), None, []
+                smp = self.training if sample is None else sample
+            if self.u_inf and not closed:
                 venc = torch.cat([vis, price[:, None, None].expand(B, T, self.R, self.P)], -1) if self.P else vis
-                enc = torch.stack([self.u_rnn[r](venc[:, :, r])[0] for r in range(self.R)])   # [R,B,T,H]
+                if self.u_enc == "global":
+                    vall = vis.reshape(B, T, -1)
+                    if self.P:
+                        vall = torch.cat([vall, price[:, None].expand(B, T, self.P)], -1)
+                    enc = torch.stack([self.u_rnn[r](vall)[0] for r in range(self.R)])
+                else:
+                    enc = torch.stack([self.u_rnn[r](venc[:, :, r])[0] for r in range(self.R)])   # [R,B,T,H]
                 z = self.u_out(enc.reshape(self.R, B * T, -1)).reshape(self.R, B, T, -1)
                 umu, ulv = z[..., :self.u_inf], z[..., self.u_inf:].clamp(-8, 4)
                 pm, plv = self.u_prior_mu, self.u_prior_lv
@@ -201,6 +241,17 @@ class MRgnODE(nn.Module):
                     pred = pm + ar ** steps * (us[:, :, self.u_cut:self.u_cut + 1] - pm)
                     us = torch.where((tt > self.u_cut)[None, None, :, None], pred, us)
                 U = torch.cat([U, us.permute(2, 0, 1, 3)], -1)                # [T,R,B,U_task+u_inf]
+            if self.u_inf and self.u_shared:
+                if True:
+                    vs = vis.reshape(B, T, -1)
+                    if self.P:
+                        vs = torch.cat([vs, price[:, None].expand(B, T, self.P)], -1)
+                    zs = self.s_out(self.s_rnn(vs)[0])
+                    smu, slv = zs[..., :self.u_shared], zs[..., self.u_shared:].clamp(-8, 4)
+                    kl_s = ar1_kl(smu, slv, self.s_prior_mu, self.s_prior_lv, self.s_tau_raw)    # [B]
+                    kl_u = kl_u + kl_s[None] / self.R                       # charged once in total
+                    ss = smu + (0.5 * slv).exp() * torch.randn_like(smu) if (self.training if sample is None else sample) else smu
+                    U = torch.cat([U, ss.permute(1, 0, 2)[:, None].expand(T, self.R, B, self.u_shared)], -1)
             e0 = vis[:, :self.ic_bins].permute(2, 0, 1, 3).reshape(self.R, B, -1)
             if self.training and self.enc_drop > 0:
                 e0 = torch.nn.functional.dropout(e0, self.enc_drop)
@@ -242,15 +293,32 @@ class MRgnODE(nn.Module):
             else:
                 e = self.U_out(m) * sgn                                     # message sent last step
             cin = torch.matmul(Tmat, e.reshape(self.C, -1)).reshape(self.R, B, self.d)
-            hx = torch.cat([h + cin, U[t]], -1)
+            Ut = U[t]
+            if self.mode != "legacy" and closed:                            # closed-loop input for this step
+                cst = self.u_ctrl(torch.cat([Fc[:, t], h.permute(1, 0, 2).reshape(B, -1)], -1), cst)
+                zc = self.u_out(cst).view(B, self.R, 2 * self.u_inf).permute(1, 0, 2)    # [R,B,2u]
+                cmu, clv = zc[..., :self.u_inf], zc[..., self.u_inf:].clamp(-8, 4)
+                ut = cmu + (0.5 * clv).exp() * torch.randn_like(cmu) if smp else cmu
+                ppm, pplv = self.u_prior_mu[:, 0], self.u_prior_lv[:, 0]                  # [R,1,u]
+                if u_prev is not None:
+                    aa = ar_coef(self.u_tau_raw)[:, 0]
+                    ppm, pplv = ppm + aa * (u_prev - ppm), pplv + torch.log1p(-aa * aa)
+                kl_u = kl_u + 0.5 * (pplv - clv + (clv.exp() + (cmu - ppm) ** 2) / pplv.exp() - 1).sum(-1)
+                u_prev = ut; UM.append(cmu)
+                Ut = torch.cat([Ut, ut], -1)
+            hx = torch.cat([h + cin, Ut], -1)
+            hs = h if self.msg_lag == 2 else None
+            h_prev = h
+            h = h + (self.dt / self.tau) * self.gate(hx) * (self.flow(hx) - h)
+            if hs is None:
+                hs = h                                                      # lag 1/0: message from the updated source
             if self.msg == "gated":
-                mx = torch.cat([h[src], m], -1)
+                mx = torch.cat([h_prev[src], m], -1)
             elif self.msg == "rate":
-                y = self.read[1](self.read[0](h))                           # [R,B,nmax] source rates
+                y = self.read[1](self.read[0](hs))                          # [R,B,nmax] source rates
                 mx = (self.rate(y) * self.rate_scale[:, None] * self.obs_mask[:, None])[src]
             else:
-                mx = h[src]
-            h = h + (self.dt / self.tau) * self.gate(hx) * (self.flow(hx) - h)
+                mx = hs[src]
             if self.msg == "gated":
                 m = m + (self.dt / self.tau_comm) * self.cgate(mx) * (self.cflow(mx) - m)
             else:
@@ -269,6 +337,11 @@ class MRgnODE(nn.Module):
                         else:
                             ph = ph + (torch.randn_like(ph) if mlv is None else (0.5 * mlv).exp() * torch.randn_like(ph))
                 m = a * m + (1 - a) * ph if self.msg == "phik" else ph
+                if self.msg_lag == 0:   # same step: redo this step's update with the message just formed
+                    e = self.U_out(m) * sgn
+                    cin = torch.matmul(Tmat, e.reshape(self.C, -1)).reshape(self.R, B, self.d)
+                    hx = torch.cat([h_prev + cin, Ut], -1)
+                    h = h_prev + (self.dt / self.tau) * self.gate(hx) * (self.flow(hx) - h_prev)
             Hs.append(h); Ms.append(m); Es.append(e)                        # readout after the update
         if PH:
             P_ = torch.stack(PH, 2)                                         # [C,B,T,k] channel means, unit noise
@@ -287,7 +360,7 @@ class MRgnODE(nn.Module):
         if self.mode == "latent" and self.u_inf:
             out["kl_u"] = kl_u.transpose(0, 1)                              # [B,R] nats summed over time
             if return_states:
-                out["u"] = umu.permute(1, 2, 0, 3)                          # [B,T,R,u_inf] posterior means
+                out["u"] = torch.stack(UM, 2).permute(1, 2, 0, 3) if closed else umu.permute(1, 2, 0, 3)   # [B,T,R,u_inf] means
         if self.msg != "gated" and self.msg_ib > 0:
             out["msg_nats"] = msg_cost.transpose(0, 1)                      # [B,C] summed over time
         if return_states:
