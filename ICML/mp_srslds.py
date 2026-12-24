@@ -112,6 +112,14 @@ def fit(model, datas, inputs, iters, tag):
     return elbos
 
 
+def val_elbo(model, datas, inputs, iters=15):
+    """held-out ELBO per trial-bin (Laplace-EM posterior on validation trials; model parameters fixed) - the
+    tuning objective (data only, never the ground truth)."""
+    el, _ = model.approximate_posterior(datas, inputs=inputs, method="laplace_em",
+                                        variational_posterior="structured_meanfield", num_iters=iters, verbose=0)
+    return float(el[-1] / sum(len(x) for x in datas))
+
+
 def posterior(model, datas, inputs, iters=15):
     _, post = model.approximate_posterior(datas, inputs=inputs, method="laplace_em",
                                           variational_posterior="structured_meanfield", num_iters=iters, verbose=0)
@@ -138,20 +146,23 @@ def rates(model, x, u):
 
 
 # ---------------------------------------------------------------- toy nets
-def toy(name):
+def toy(name, cfg=None):
+    cfg = cfg or TOY
     d = synth.load(name); m = d["meta"]; poisson = m["likelihood"] == "poisson"
-    tr, te = np.array(m["splits"]["train"])[: TOY["n_train"]], np.array(m["splits"]["test"])
+    tr, te = np.array(m["splits"]["train"])[: cfg["n_train"]], np.array(m["splits"]["test"])
+    va = np.array(m["splits"]["val"])[:100]
     Y = np.concatenate([o for o in d["obs"]], -1)
     Y = Y.astype(int) if poisson else Y.astype(float)
     U = d["inp"].reshape(len(Y), Y.shape[1], -1).astype(float)
-    N_per = [o.shape[-1] for o in d["obs"]]; R = len(N_per); D_r = TOY["D_r"]
+    N_per = [o.shape[-1] for o in d["obs"]]; R = len(N_per); D_r = cfg["D_r"]
     npr.seed(0)
-    model, blocks = build(N_per, D_r, TOY["K"], U.shape[-1], poisson)
-    fit(model, [Y[i] for i in tr], [U[i] for i in tr], TOY["iters"], name)
+    model, blocks = build(N_per, D_r, cfg["K"], U.shape[-1], poisson)
+    fit(model, [Y[i] for i in tr], [U[i] for i in tr], cfg["iters"], name)
+    ve = val_elbo(model, [Y[i] for i in va], [U[i] for i in va])
     xs, Ez = posterior(model, [Y[i] for i in te], [U[i] for i in te])
     Ysm = [gaussian_filter1d(Y[i].astype(float), 2.0, axis=0) if poisson else Y[i] for i in te]
     graph = {tuple(e) for e in m["graph"]}
-    out = dict(targets=[], pairs=[])
+    out = dict(targets=[], pairs=[], val_elbo=ve, config=cfg)
     # fit quality of the smoothed posterior
     P = np.vstack([rates(model, x, U[i]) for x, i in zip(xs, te)]); Yv = np.vstack(Ysm)
     for i, (ns, ls) in enumerate(blocks):
@@ -182,20 +193,23 @@ def toy(name):
 
 
 # ---------------------------------------------------------------- IRCB
-def ircb(task):
+def ircb(task, cfg=None, out_dir=RUNS):
+    cfg = cfg or IRC
     from ircb_baselines import mods
     from ircb_convert import DATA, FOLDERS
     eio, layouts, save_predictions, evaluate_file, EvalOptions = mods()
     trh, _ = eio.load_h5(os.path.join(DATA, FOLDERS[task], "train.h5"))
     tp = os.path.join(DATA, FOLDERS[task], "test.h5"); teh, _ = eio.load_h5(tp)
     areas = eio.area_names(teh)
-    tr = np.concatenate([np.asarray(trh[f"area-{a}"], float) for a in areas], -1)[: IRC["n_train"]]
+    trall = np.concatenate([np.asarray(trh[f"area-{a}"], float) for a in areas], -1)
+    tr, va = trall[: cfg["n_train"]], trall[cfg["n_train"]: cfg["n_train"] + 100]
     te = np.concatenate([np.asarray(teh[f"area-{a}"], float) for a in areas], -1)
-    N_per = [np.asarray(teh[f"area-{a}"]).shape[-1] for a in areas]; D_r = IRC["D_r"]
+    N_per = [np.asarray(teh[f"area-{a}"]).shape[-1] for a in areas]; D_r = cfg["D_r"]
     npr.seed(0)
-    model, blocks = build(N_per, D_r, IRC["K"], 0, False)
+    model, blocks = build(N_per, D_r, cfg["K"], 0, False)
     U0 = lambda Y: [np.zeros((len(y), 0)) for y in Y]
-    fit(model, list(tr), U0(tr), IRC["iters"], task)
+    fit(model, list(tr), U0(tr), cfg["iters"], task)
+    ve = val_elbo(model, list(va), U0(va))
     xs, Ez = posterior(model, list(te), U0(te))
     B, T = te.shape[:2]
     act, pw = {}, {}
@@ -205,16 +219,29 @@ def ircb(task):
             if j != i:
                 pw[(b, a)] = np.stack([np.einsum("tk,kde,te->td", z, model.dynamics.As[:, ls, j * D_r:(j + 1) * D_r],
                                                  x[:, j * D_r:(j + 1) * D_r]) for x, z in zip(xs, Ez)]).astype(np.float32)
-    f = save_predictions(os.path.join(RUNS, f"mpslds_ircb_{task}.h5"), act, pathways=pw, timing="emitted")
+    tag = "" if out_dir == RUNS else f"_D{cfg['D_r']}_K{cfg['K']}"
+    f = save_predictions(os.path.join(out_dir, f"mpslds_ircb_{task}{tag}.h5"), act, pathways=pw, timing="emitted")
     sc = {f"{s.name}|{s.metric}": float(s.value) for s in evaluate_file(tp, f, EvalOptions())}
     keys = ["all|activity r2", "communication|communication fidelity", "communication|communication specificity",
             "communication|norm effectome", "communication|norm effectome pearson"]
     print(f"{task:15s} mp-srSLDS " + "  ".join(f"{k.split('|')[1]} {sc.get(k, np.nan):+.3f}" for k in keys), flush=True)
-    json.dump(dict(scores=sc, config=IRC), open(os.path.join(RUNS, f"mpslds_ircb_{task}.json"), "w"), indent=1)
+    json.dump(dict(scores=sc, config=cfg, val_elbo=ve), open(os.path.join(out_dir, f"mpslds_ircb_{task}{tag}.json"), "w"), indent=1)
+
+
+TUNE = os.path.join(RUNS, "mpslds_tune")
 
 
 def main():
     mode, args = sys.argv[1], sys.argv[2:]
+    if mode in ("tune_toy", "tune_ircb"):           # one grid point: <net|task> <D_r> <K>
+        os.makedirs(TUNE, exist_ok=True)
+        n, D_r, K = args[0], int(args[1]), int(args[2])
+        if mode == "tune_ircb":
+            ircb(n, dict(IRC, D_r=D_r, K=K), out_dir=TUNE)
+        else:
+            r = toy(n, dict(TOY, D_r=D_r, K=K))
+            json.dump(dict(config=r["config"], result=r), open(os.path.join(TUNE, f"toy_{n}_D{D_r}_K{K}.json"), "w"), indent=1)
+        return
     if mode == "ircb":
         for t in args or ["cts_dm_1", "cts_ctxt_dm_1", "cts_dly_go", "cts_dms", "delayed_memory"]:
             ircb(t)

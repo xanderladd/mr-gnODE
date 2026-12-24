@@ -157,7 +157,7 @@ def main():
             for p in r["pairs"]:
                 print(f"    {p['src']}->{p['tgt']} {'TRUE ' if p['true'] else 'absent'} dR2 {p['dr2']:+.4f}  "
                       f"shuffle q95 {p['null_q95']:+.4f}  p {p['p']:.3f}", flush=True)
-            json.dump(out, open(os.path.join(RUNS, "rrr_toy.json"), "w"), indent=1)
+            json.dump(out, open(os.path.join(RUNS, f"rrr_toy{os.environ.get('TAG', '')}.json"), "w"), indent=1)
 
 
 if __name__ == "__main__":

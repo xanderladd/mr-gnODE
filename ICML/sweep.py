@@ -321,6 +321,23 @@ GRIDS["ircb_dm128"] = [dict(data="ircb_delayed_memory", seed=s, label=lab + "_d1
                        for lab, ex in [("closed_sh0", ["--u_shared", "0"]), ("closedsc_sh2", ["--u_shared", "2", "--s_enc", "closed"])]]
 
 
+# random-network ensemble (2026-12-24, ens.py): the frozen toy procedure on 20 new nets, 5 restarts x 2 arms,
+# seed-major so a partial run has balanced restarts.
+from ens import NETS as ENS_NETS
+CLT = INF + ["--u_enc", "closed", "--msg_lag", "2"]
+ARMS_T = [("closed_lag2_sh0", ["--u_shared", "0"]), ("closedsc_lag2_sh2", ["--u_shared", "2", "--s_enc", "closed"])]
+GRIDS["ens"] = [dict(data=d, seed=s, label=lab, extra=CLT + ex) for s in range(5) for d in ENS_NETS for lab, ex in ARMS_T]
+# capacity test on the two weak spots: wider dynamics MLP (hidden 32 -> 128). Delayed memory: frozen IRCB procedure
+# (5 restarts, both arms); relay: same-step messages, 3 restarts, both arms.
+GRIDS["fix"] = ([dict(data="ircb_delayed_memory", seed=s, label=lab + "_h128", extra=IC + ex + ["--hidden", "128"])
+                 for s in range(5)
+                 for lab, ex in [("closed_sh0", ["--u_shared", "0"]), ("closedsc_sh2", ["--u_shared", "2", "--s_enc", "closed"])]]
+                + [dict(data="relay_n05", seed=s, label=lab + "_h128",
+                        extra=INF + ["--u_enc", "closed", "--msg_lag", "0", "--hidden", "128"] + ex)
+                   for s in range(3)
+                   for lab, ex in [("closed_lag0_sh0", ["--u_shared", "0"]), ("closedsc_lag0_sh2", ["--u_shared", "2", "--s_enc", "closed"])]])
+
+
 def run_name(tag, j):
     if "label" in j:
         return f"{tag}_{j['data']}_{j['label']}_s{j['seed']}"

@@ -157,7 +157,7 @@ def make_mrnn(variant="comm", n_trials=1500, n=64, R=3, T=60, sub=10, rank=2, g=
     inp = np.stack([binm(u[r]) for r in range(R)], 2)
     meta = dict(likelihood="poisson", regions=["A", "B", "C"], graph=[list(k) for k in links],
                 bin_s=0.01, variant=variant, unobserved_common_drive=variant == "common",
-                gen=dict(variant=variant, comm_gain=comm_gain, seed=seed, drive_tau=drive_tau),
+                gen=dict(variant=variant, comm_gain=comm_gain, seed=seed, drive_tau=drive_tau, g=g),
                 mean_counts_per_bin=[float(r.mean()) for r in rates])
     print(variant, "mean counts/bin per region", [round(float(r.mean()), 3) for r in rates],
           "| frac var from comm-free?", "")
