@@ -281,8 +281,9 @@ def init_gt(m, name):
             lin.weight.copy_(g[f"{pre}.weight"]); lin.bias.copy_(g[f"{pre}.bias"])
         m.back.weight.zero_(); m.back.bias.zero_()
         return
-    variant = name.split("_", 1)[1]
-    J, links, Bin, Bz, C = synth.mrnn_params(variant)
+    gen = synth.load(name)["meta"].get("gen") or dict(variant=name.split("_", 1)[1], comm_gain=2.0, seed=0)
+    variant = gen["variant"]
+    J, links, Bin, Bz, C = synth.mrnn_params(variant, comm_gain=gen["comm_gain"], seed=int(gen["seed"]))
     t = lambda a: torch.tensor(a, dtype=torch.float32)
     for r in range(m.R):
         m.J[r] = t(J[r].T); m.Bin[r] = t(Bin[r].T); m.Cr[r] = t(C[r].T)

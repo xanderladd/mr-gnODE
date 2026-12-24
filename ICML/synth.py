@@ -106,7 +106,7 @@ def mrnn_params(variant, n=64, R=3, rank=2, g=0.9, comm_gain=2.0, seed=0):
 
 
 def make_mrnn(variant="comm", n_trials=1500, n=64, R=3, T=60, sub=10, rank=2, g=0.9,
-              comm_gain=2.0, proc_noise=0.05, base_hz=15.0, seed=0, silence=None):
+              comm_gain=2.0, proc_noise=0.05, base_hz=15.0, seed=0, silence=None, drive_tau=100.0, name=None):
     """Rate RNN, 1 ms Euler steps (tau = 10 ms), binned to 10 ms. Spikes ~ Poisson(rate * 0.01 s)."""
     dt_tau = 0.1
     J, links, Bin, Bz, C = mrnn_params(variant, n, R, rank, g, comm_gain, seed)
@@ -126,7 +126,7 @@ def make_mrnn(variant="comm", n_trials=1500, n=64, R=3, T=60, sub=10, rank=2, g=
     u = [pulses() if r in gets_u else np.zeros((n_trials, S, 2)) for r in range(R)]
     z = np.zeros((n_trials, S, 2))
     if variant == "common":
-        a = np.exp(-1 / 100.0)
+        a = np.exp(-1 / drive_tau)               # common-drive time constant (1-ms steps)
         for t in range(1, S):
             z[:, t] = a * z[:, t - 1] + np.sqrt(1 - a * a) * rng.standard_normal((n_trials, 2))
         z *= 1.5
@@ -157,6 +157,7 @@ def make_mrnn(variant="comm", n_trials=1500, n=64, R=3, T=60, sub=10, rank=2, g=
     inp = np.stack([binm(u[r]) for r in range(R)], 2)
     meta = dict(likelihood="poisson", regions=["A", "B", "C"], graph=[list(k) for k in links],
                 bin_s=0.01, variant=variant, unobserved_common_drive=variant == "common",
+                gen=dict(variant=variant, comm_gain=comm_gain, seed=seed, drive_tau=drive_tau),
                 mean_counts_per_bin=[float(r.mean()) for r in rates])
     print(variant, "mean counts/bin per region", [round(float(r.mean()), 3) for r in rates],
           "| frac var from comm-free?", "")
@@ -166,7 +167,7 @@ def make_mrnn(variant="comm", n_trials=1500, n=64, R=3, T=60, sub=10, rank=2, g=
                             **{f"obs_{i}": o for i, o in enumerate(spikes)})
         print("saved", path); return path
     extra = {"drive": binm(z)} if variant == "common" else {}
-    return save(f"mrnn_{variant}", spikes, rates, inp, {k: binm(v) for k, v in msg.items()}, meta, extra)
+    return save(f"mrnn_{name or variant}", spikes, rates, inp, {k: binm(v) for k, v in msg.items()}, meta, extra)
 
 
 if __name__ == "__main__":
@@ -177,5 +178,9 @@ if __name__ == "__main__":
         if w.startswith("silence"):          # e.g. silence:chain:1  -> mrnn_chain with region 1's outputs silenced
             _, v, r = w.split(":")
             make_evmotor(silence=int(r)) if v == "evmotor" else make_mrnn(v, silence=int(r))
+        elif w.startswith("mrnn:"):           # held-out variants, e.g. mrnn:comm:comm_w7:seed=7 or mrnn:common:common_fast:drive_tau=20
+            _, v, nm, *kv = w.split(":")
+            kw = {k: float(x) if "." in x or k != "seed" else int(x) for k, x in (p.split("=") for p in kv)}
+            make_mrnn(v, name=nm, **kw)
         else:
             make_evmotor() if w == "evmotor" else make_mrnn(w)

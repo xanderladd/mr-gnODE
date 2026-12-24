@@ -280,7 +280,7 @@ GRIDS["ablate"] = GRIDS["ablate"] + W8
 # and messages, common is not (shared wins by ~9 nats) -> Occam tie-breaker: shared input priced 1+eps
 W9 = [dict(data=d, seed=s, label=f"closedsc{bs.replace('.', '')}_lag2_sh2",
            extra=INF + ["--u_enc", "closed", "--msg_lag", "2", "--u_shared", "2", "--s_enc", "closed", "--beta_s", bs])
-      for d in ["mrnn_common", "mrnn_nocomm", "mrnn_chain", "mrnn_comm"] for s in [0, 1] for bs in ["1.1", "1.25", "1.5", "2.0"]]
+      for d in ["mrnn_common", "mrnn_nocomm", "mrnn_chain", "mrnn_comm"] for s in [0, 1, 2] for bs in ["1.1", "1.25", "1.5", "2.0"]]
 GRIDS["ablate"] = GRIDS["ablate"] + W9
 MRNN_IC = []                       # same IC-window test on the hand-built RNNs (known inputs)
 for d in ["mrnn_chain", "mrnn_comm", "mrnn_common"]:
@@ -341,3 +341,17 @@ W11 = [dict(data=d, seed=s, label=f"closedgeco{dl}_lag2_sh2",
             extra=INF + ["--u_enc", "closed", "--msg_lag", "2", "--u_shared", "2", "--s_enc", "closed", "--s_geco", dl])
        for d in ["mrnn_common", "mrnn_nocomm", "mrnn_chain", "mrnn_comm"] for s in [0, 1] for dl in ["2", "5"]]
 GRIDS["ablate"] = GRIDS["ablate"] + W11
+# wave 12 (loop): HELD-OUT validation of the Occam procedure (designed on mrnn_common/nocomm/chain/comm): new weights
+# (seed 7), fast / slow common drive, weaker communication, and the IRCB relay (same-step messages)
+HELD = ["mrnn_chain_w7", "mrnn_comm_w7", "mrnn_common_w7", "mrnn_nocomm_w7", "mrnn_common_fast", "mrnn_common_slow", "mrnn_comm_weak"]
+W12 = []
+for s in [0, 1, 2]:
+    for d in HELD:
+        CL = INF + ["--u_enc", "closed", "--msg_lag", "2"]
+        W12.append(dict(data=d, seed=s, label="closed_lag2_sh0", extra=CL + ["--u_shared", "0"]))
+        W12.append(dict(data=d, seed=s, label="closedsc_lag2_sh2", extra=CL + ["--u_shared", "2", "--s_enc", "closed"]))
+    W12.append(dict(data="relay_n05", seed=s, label="closedsc_lag0_sh2",
+                    extra=INF + ["--u_enc", "closed", "--msg_lag", "0", "--u_shared", "2", "--s_enc", "closed"]))
+GRIDS["ablate"] = GRIDS["ablate"] + W12
+W12.append(dict(data="relay_n05", seed=2, label="closed_lag0_sh0", extra=INF + ["--u_enc", "closed", "--msg_lag", "0", "--u_shared", "0"]))
+GRIDS["ablate"] = GRIDS["ablate"] + W12[-1:]
