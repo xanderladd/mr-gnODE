@@ -297,6 +297,23 @@ IC = INF + ["--u_enc", "closed", "--msg_delay", "-1"]
 GRIDS["ircb"] = [dict(data=d, seed=s, label=lab, extra=IC + ex) for d in IRCB_D for s in range(5)
                  for lab, ex in [("closed_sh0", ["--u_shared", "0"]), ("closedsc_sh2", ["--u_shared", "2", "--s_enc", "closed"])]]
 
+# the other 3 cognitive-suite tasks (network_1), seed-major so a partial run has balanced restarts per arm
+GRIDS["ircb_cts3"] = [dict(data=d, seed=s, label=lab, extra=IC + ex) for s in range(5)
+                      for d in ["ircb_cts_ctxt_dm_1", "ircb_cts_dly_go", "ircb_cts_dms"]
+                      for lab, ex in [("closed_sh0", ["--u_shared", "0"]), ("closedsc_sh2", ["--u_shared", "2", "--s_enc", "closed"])]]
+
+# MR-LFADS-style message-favouring prices (2026-12-24): raise the input price beta_u (our messages are already free).
+# Does a beta_u that rescues the relay (messages-only, same-step) keep the controls (with the shared input) at 0?
+PRICE = []
+for bu in ["3", "10"]:
+    PRICE.append(dict(data="relay_n05", seed=0, label=f"closed_lag0_sh0_bu{bu}",
+                      extra=INF + ["--u_enc", "closed", "--msg_lag", "0", "--u_shared", "0", "--beta_u", bu]))
+    for dd in ["mrnn_common", "mrnn_nocomm", "mrnn_comm"]:
+        for lab, ex in [("closed_lag2_sh0", ["--u_shared", "0"]), ("closedsc_lag2_sh2", ["--u_shared", "2", "--s_enc", "closed"])]:
+            PRICE.append(dict(data=dd, seed=0, label=f"{lab}_bu{bu}",
+                              extra=INF + ["--u_enc", "closed", "--msg_lag", "2", "--beta_u", bu] + ex))
+GRIDS["price"] = PRICE
+
 
 def run_name(tag, j):
     if "label" in j:

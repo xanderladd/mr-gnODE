@@ -67,7 +67,7 @@ def main(tasks):
         d = synth.load(f"ircb_{task}")
         out = {}
         for arm in ARMS:
-            for rd in sorted(glob.glob(os.path.join(RUNS, f"ircb_ircb_{task}_{arm}_s*"))):
+            for rd in sorted(glob.glob(os.path.join(RUNS, f"ircb*_ircb_{task}_{arm}_s*"))):
                 if not os.path.exists(os.path.join(rd, "metrics.json")):
                     continue
                 cache = os.path.join(rd, "ircb_scores.json")
