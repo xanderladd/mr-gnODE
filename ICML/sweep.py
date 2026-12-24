@@ -276,6 +276,12 @@ for d in ["mrnn_common", "mrnn_nocomm", "mrnn_chain", "mrnn_comm"]:
         W8.append(dict(data=d, seed=s, label="closedsckw_lag2_sh2", extra=CL + ["--u_shared", "2", "--s_enc", "closed", "--kl_warm", "1"]))
         W8.append(dict(data=d, seed=s, label="closedkw_lag2_sh0", extra=CL + ["--u_shared", "0", "--kl_warm", "1"]))
 GRIDS["ablate"] = GRIDS["ablate"] + W8
+# wave 9 (loop iteration 3): with the closed-loop shared input, comm/chain are an exact nats TIE between shared input
+# and messages, common is not (shared wins by ~9 nats) -> Occam tie-breaker: shared input priced 1+eps
+W9 = [dict(data=d, seed=s, label=f"closedsc{bs.replace('.', '')}_lag2_sh2",
+           extra=INF + ["--u_enc", "closed", "--msg_lag", "2", "--u_shared", "2", "--s_enc", "closed", "--beta_s", bs])
+      for d in ["mrnn_common", "mrnn_nocomm", "mrnn_chain", "mrnn_comm"] for s in [0, 1] for bs in ["1.25", "1.5", "2.0"]]
+GRIDS["ablate"] = GRIDS["ablate"] + W9
 MRNN_IC = []                       # same IC-window test on the hand-built RNNs (known inputs)
 for d in ["mrnn_chain", "mrnn_comm", "mrnn_common"]:
     for ic in ["20", "60"]:

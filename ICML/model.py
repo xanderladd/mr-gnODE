@@ -76,7 +76,7 @@ class MRgnODE(nn.Module):
     def __init__(self, obs_dims, u_dim, mode="latent", d=32, comm_dim=32, hidden=32,
                  tau=0.01, tau_comm=0.01, dt=0.01, ic_bins=3, likelihood="gaussian", use_comm=True,
                  ic_noise=0.0, enc_drop=0.0, vi=False, msg="gated", msg_ib=0.0, tau_k=0.02,
-                 u_inf=0, u_enc="causal", u_hidden=64, u_prior="iid", u_tau=5.0, price_dim=0, msg_prior="unit", msg_lag=2, u_shared=0, s_enc="open"):
+                 u_inf=0, u_enc="causal", u_hidden=64, u_prior="iid", u_tau=5.0, price_dim=0, msg_prior="unit", msg_lag=2, u_shared=0, s_enc="open", beta_s=1.0):
         super().__init__()
         assert msg in ("gated", "lin", "rate", "phi", "phik")
         self.msg, self.msg_ib = msg, msg_ib
@@ -100,6 +100,7 @@ class MRgnODE(nn.Module):
         # s_enc "closed": the shared input comes from the same closed-loop controller as the private inputs
         # (the open-loop shared posterior is inefficient and over-pays nats); needs u_enc "closed"
         self.s_closed = bool(u_shared) and s_enc == "closed"
+        self.beta_s = beta_s          # relative price of the shared input (1 = same nats price as private inputs)
         assert not self.s_closed or u_enc == "closed"
         assert u_shared == 0 or u_inf > 0
         # price conditioning (YOTO-style): the information prices (log beta_u, log beta_m), scaled to [-1,1], are given
@@ -259,7 +260,7 @@ class MRgnODE(nn.Module):
                     zs = self.s_out(self.s_rnn(vs)[0])
                     smu, slv = zs[..., :self.u_shared], zs[..., self.u_shared:].clamp(-8, 4)
                     kl_s = ar1_kl(smu, slv, self.s_prior_mu, self.s_prior_lv, self.s_tau_raw)    # [B]
-                    kl_u = kl_u + kl_s[None] / self.R                       # charged once in total
+                    kl_u = kl_u + self.beta_s * kl_s[None] / self.R         # charged once in total
                     ss = smu + (0.5 * slv).exp() * torch.randn_like(smu) if (self.training if sample is None else sample) else smu
                     U = torch.cat([U, ss.permute(1, 0, 2)[:, None].expand(T, self.R, B, self.u_shared)], -1)
             e0 = vis[:, :self.ic_bins].permute(2, 0, 1, 3).reshape(self.R, B, -1)
@@ -330,7 +331,7 @@ class MRgnODE(nn.Module):
                     if s_prev is not None:
                         sa = ar_coef(self.s_tau_raw)
                         spm, splv = spm + sa * (s_prev - spm), splv + torch.log1p(-sa * sa)
-                    kl_u = kl_u + (0.5 * (splv - slv + (slv.exp() + (smu - spm) ** 2) / splv.exp() - 1).sum(-1))[None] / self.R
+                    kl_u = kl_u + self.beta_s * (0.5 * (splv - slv + (slv.exp() + (smu - spm) ** 2) / splv.exp() - 1).sum(-1))[None] / self.R
                     s_prev = st
                     Ut = torch.cat([Ut, st[None].expand(self.R, B, self.u_shared)], -1)
             hx = torch.cat([h + cin, Ut], -1)
