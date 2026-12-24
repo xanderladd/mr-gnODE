@@ -133,7 +133,8 @@ def drive(model, x, Ez, u, cut_cross=None, D_r=None):
 
 
 def rates(model, x, u):
-    return model.emissions.mean(model.emissions.forward(x, u, None))[:, 0, :]
+    f = model.emissions.forward(x, u, None)[:, 0, :]
+    return model.emissions.mean(f) if hasattr(model.emissions, "mean") else f      # Gaussian: identity
 
 
 # ---------------------------------------------------------------- toy nets
