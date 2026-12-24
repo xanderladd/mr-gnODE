@@ -266,6 +266,16 @@ for d in ["mrnn_common", "mrnn_nocomm", "mrnn_chain", "mrnn_comm"]:
             W7.append(dict(data=d, seed=s, label=f"closedcd_lag2_sh{sh}", extra=INF + ["--u_enc", "closed", "--msg_lag", "2", "--u_shared", sh,
                                                                                     "--cd", "0.3", "--cd_unit", "neuron"]))
 GRIDS["ablate"] = GRIDS["ablate"] + W7
+# wave 8 (loop iteration 2): shared-input fits over-paid nats (open-loop shared posterior) and sat in a worse optimum
+# than s = 0 -> closed-loop shared input (s_enc closed), and no KL warm-up (inputs not free early in training)
+W8 = []
+for d in ["mrnn_common", "mrnn_nocomm", "mrnn_chain", "mrnn_comm"]:
+    for s in [0, 1]:
+        CL = INF + ["--u_enc", "closed", "--msg_lag", "2"]
+        W8.append(dict(data=d, seed=s, label="closedsc_lag2_sh2", extra=CL + ["--u_shared", "2", "--s_enc", "closed"]))
+        W8.append(dict(data=d, seed=s, label="closedsckw_lag2_sh2", extra=CL + ["--u_shared", "2", "--s_enc", "closed", "--kl_warm", "1"]))
+        W8.append(dict(data=d, seed=s, label="closedkw_lag2_sh0", extra=CL + ["--u_shared", "0", "--kl_warm", "1"]))
+GRIDS["ablate"] = GRIDS["ablate"] + W8
 MRNN_IC = []                       # same IC-window test on the hand-built RNNs (known inputs)
 for d in ["mrnn_chain", "mrnn_comm", "mrnn_common"]:
     for ic in ["20", "60"]:

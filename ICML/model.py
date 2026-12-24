@@ -76,7 +76,7 @@ class MRgnODE(nn.Module):
     def __init__(self, obs_dims, u_dim, mode="latent", d=32, comm_dim=32, hidden=32,
                  tau=0.01, tau_comm=0.01, dt=0.01, ic_bins=3, likelihood="gaussian", use_comm=True,
                  ic_noise=0.0, enc_drop=0.0, vi=False, msg="gated", msg_ib=0.0, tau_k=0.02,
-                 u_inf=0, u_enc="causal", u_hidden=64, u_prior="iid", u_tau=5.0, price_dim=0, msg_prior="unit", msg_lag=2, u_shared=0):
+                 u_inf=0, u_enc="causal", u_hidden=64, u_prior="iid", u_tau=5.0, price_dim=0, msg_prior="unit", msg_lag=2, u_shared=0, s_enc="open"):
         super().__init__()
         assert msg in ("gated", "lin", "rate", "phi", "phik")
         self.msg, self.msg_ib = msg, msg_ib
@@ -97,6 +97,10 @@ class MRgnODE(nn.Module):
         # Without it, a drive common to R regions costs R x the nats as private inputs but once as a message, so the
         # information price itself favours routing common drive through messages.
         self.u_shared = u_shared
+        # s_enc "closed": the shared input comes from the same closed-loop controller as the private inputs
+        # (the open-loop shared posterior is inefficient and over-pays nats); needs u_enc "closed"
+        self.s_closed = bool(u_shared) and s_enc == "closed"
+        assert not self.s_closed or u_enc == "closed"
         assert u_shared == 0 or u_inf > 0
         # price conditioning (YOTO-style): the information prices (log beta_u, log beta_m), scaled to [-1,1], are given
         # to the dynamics (constant input channels), the input encoder and a per-channel message gain
@@ -179,6 +183,8 @@ class MRgnODE(nn.Module):
                 self.s_out = nn.Linear(2 * u_hidden, 2 * u_shared)
                 self.s_prior_mu = nn.Parameter(torch.zeros(u_shared)); self.s_prior_lv = nn.Parameter(torch.zeros(u_shared))
                 self.s_tau_raw = nn.Parameter(torch.full((u_shared,), math.log(math.expm1(u_tau - TAU_MIN))))
+                if s_enc == "closed":
+                    self.s_out_c = nn.Linear(u_hidden, 2 * u_shared)
             self.u_prior_mu = nn.Parameter(torch.zeros(R, 1, 1, u_inf))
             self.u_prior_lv = nn.Parameter(torch.zeros(R, 1, 1, u_inf))
             if u_prior == "ar1":   # LFADS-style AR(1) prior: u_t = a u_{t-1} + N(0, s^2(1-a^2)), tau = 1 + softplus (bins)
@@ -213,6 +219,7 @@ class MRgnODE(nn.Module):
                     vall = torch.cat([vall, price[:, None].expand(B, T, self.P)], -1)
                 Fc = self.u_rnn[0](vall)[0]                                 # [B,T,2H]
                 kl_u, cst, u_prev, UM = obs.new_zeros(self.R, B), obs.new_zeros(B, self.u_ctrl.hidden_size), None, []
+                s_prev = None
                 smp = self.training if sample is None else sample
             if self.u_inf and not closed:
                 venc = torch.cat([vis, price[:, None, None].expand(B, T, self.R, self.P)], -1) if self.P else vis
@@ -244,7 +251,7 @@ class MRgnODE(nn.Module):
                     pred = pm + ar ** steps * (us[:, :, self.u_cut:self.u_cut + 1] - pm)
                     us = torch.where((tt > self.u_cut)[None, None, :, None], pred, us)
                 U = torch.cat([U, us.permute(2, 0, 1, 3)], -1)                # [T,R,B,U_task+u_inf]
-            if self.u_inf and self.u_shared:
+            if self.u_inf and self.u_shared and not self.s_closed:
                 if True:
                     vs = vis.reshape(B, T, -1)
                     if self.P:
@@ -315,6 +322,17 @@ class MRgnODE(nn.Module):
                 kl_u = kl_u + 0.5 * (pplv - clv + (clv.exp() + (cmu - ppm) ** 2) / pplv.exp() - 1).sum(-1)
                 u_prev = ut; UM.append(cmu)
                 Ut = torch.cat([Ut, ut], -1)
+                if self.s_closed:                                           # shared input, same controller, priced once
+                    zsc = self.s_out_c(cst)
+                    smu, slv = zsc[..., :self.u_shared], zsc[..., self.u_shared:].clamp(-8, 4)      # [B,s]
+                    st = smu + (0.5 * slv).exp() * torch.randn_like(smu) if smp else smu
+                    spm, splv = self.s_prior_mu, self.s_prior_lv
+                    if s_prev is not None:
+                        sa = ar_coef(self.s_tau_raw)
+                        spm, splv = spm + sa * (s_prev - spm), splv + torch.log1p(-sa * sa)
+                    kl_u = kl_u + (0.5 * (splv - slv + (slv.exp() + (smu - spm) ** 2) / splv.exp() - 1).sum(-1))[None] / self.R
+                    s_prev = st
+                    Ut = torch.cat([Ut, st[None].expand(self.R, B, self.u_shared)], -1)
             hx = torch.cat([h + cin, Ut], -1)
             hs = h if self.msg_lag == 2 else None
             h_prev = h
