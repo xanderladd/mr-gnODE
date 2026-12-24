@@ -41,7 +41,9 @@ def main():
         if t in st and "cut" in st[t]:
             v = list(st[t]["cut"].values())
             ax[2].scatter(i + rng.uniform(-.1, .1, len(v)), v, s=14, color=C_TRUE, lw=0, label="MR-gnODE cut loss" if i == 0 else None)
-            ax[2].scatter(i + 0.3, st[t]["granger"], marker="D", s=30, color=C_GR, label="Granger" if i == 0 else None)
+            ax[2].scatter(i + 0.3, st[t]["granger"], marker="D", s=30, facecolor="none", edgecolor=C_GR, label="Granger ΔR²" if i == 0 else None)
+            if "granger_contrib" in st[t]:
+                ax[2].scatter(i + 0.3, st[t]["granger_contrib"], marker="D", s=30, color=C_GR, label="Granger contribution size" if i == 0 else None)
         ev = J(f"ircb_eval_{t}.json"); bl = J(f"ircb_baseline_{t}.json")
         if ev and bl:
             k = "communication|communication fidelity"
@@ -51,7 +53,7 @@ def main():
             ax[3].scatter(i + 0.3, bl["noise"][k], marker="x", s=30, color=C_FLOOR, label="white noise" if i == 0 else None)
     titles = ["MR-gnODE: R² lost by target when one\nchannel is cut (blue true, grey absent)",
               "Linear Granger: R² lost when a source\nis dropped (blue true, grey absent)",
-              "Strength ranking of true pathways\n(Spearman vs true dynamic effect)",
+              "Strength ranking of true pathways\n(Spearman vs true dynamic effect;\nDM has only 3 true pathways)",
               "Communication fidelity\n(IRCB linear decoder)"]
     for a, ti in zip(ax, titles):
         a.set_xticks(range(len(tasks))); a.set_xticklabels([NAMES[t] for t in tasks], fontsize=8)
