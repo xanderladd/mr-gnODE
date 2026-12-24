@@ -290,6 +290,13 @@ for d in ["mrnn_chain", "mrnn_comm", "mrnn_common"]:
                                 extra=["--vi", "1", "--ic_bins", ic] + RUNG3["L1_lin"] + (["--no-comm"] if nc else [])))
 GRIDS["mrnn_ic"] = MRNN_IC
 
+# IRCB (2026-12-23): the frozen Occam procedure (5 restarts, z > 1.5 on test -ELBO) on IRCB delayed memory and
+# cognitive-suite dm_1; message delay read from each dataset's meta (--msg_delay -1)
+IRCB_D = ["ircb_cts_dm_1", "ircb_delayed_memory"]
+IC = INF + ["--u_enc", "closed", "--msg_delay", "-1"]
+GRIDS["ircb"] = [dict(data=d, seed=s, label=lab, extra=IC + ex) for d in IRCB_D for s in range(5)
+                 for lab, ex in [("closed_sh0", ["--u_shared", "0"]), ("closedsc_sh2", ["--u_shared", "2", "--s_enc", "closed"])]]
+
 
 def run_name(tag, j):
     if "label" in j:

@@ -76,7 +76,7 @@ class MRgnODE(nn.Module):
     def __init__(self, obs_dims, u_dim, mode="latent", d=32, comm_dim=32, hidden=32,
                  tau=0.01, tau_comm=0.01, dt=0.01, ic_bins=3, likelihood="gaussian", use_comm=True,
                  ic_noise=0.0, enc_drop=0.0, vi=False, msg="gated", msg_ib=0.0, tau_k=0.02,
-                 u_inf=0, u_enc="causal", u_hidden=64, u_prior="iid", u_tau=5.0, price_dim=0, msg_prior="unit", msg_lag=2, u_shared=0, s_enc="open", beta_s=1.0):
+                 u_inf=0, u_enc="causal", u_hidden=64, u_prior="iid", u_tau=5.0, price_dim=0, msg_prior="unit", msg_lag=2, msg_delay=0, u_shared=0, s_enc="open", beta_s=1.0):
         super().__init__()
         assert msg in ("gated", "lin", "rate", "phi", "phik")
         self.msg, self.msg_ib = msg, msg_ib
@@ -85,7 +85,10 @@ class MRgnODE(nn.Module):
         # provisional update, messages from the provisional source states, final update with those messages)
         # 3 = learned per-channel mixture of delays 0/1/2 (softmax weights, lag_w)
         assert msg_lag in (0, 1, 2, 3) and (msg_lag == 2 or msg != "gated")
-        self.msg_lag = msg_lag
+        # msg_delay D > 0: pure delay, the target at t sees phi(source state after step t-D) (D = 1 is msg_lag 1)
+        assert msg_delay == 0 or msg != "gated"
+        self.msg_delay = msg_delay
+        self.msg_lag = 1 if msg_delay else msg_lag
         self.u_inf, self.u_enc, self.u_task, self.u_prior = u_inf, u_enc, u_dim, u_prior
         self.ic_noise, self.enc_drop, self.vi = ic_noise, enc_drop, vi
         R = len(obs_dims)
@@ -302,8 +305,12 @@ class MRgnODE(nn.Module):
         if self.msg_lag == 3:
             wl = torch.softmax(self.lag_logit, -1)[:, None, None, :]           # [C,1,1,3]
             P1 = P2 = obs.new_zeros(self.C, B, self.k)
+        if self.msg_delay:
+            dbuf = [obs.new_zeros(self.C, B, self.k)] * self.msg_delay
         for t in range(T):
-            if self.msg_lag == 3:                                               # lagged part of this step's message
+            if self.msg_delay:
+                e = self.U_out(dbuf[0]) * sgn
+            elif self.msg_lag == 3:                                               # lagged part of this step's message
                 m_lag = wl[..., 1] * P1 + wl[..., 2] * P2
                 e = self.U_out(m_lag) * sgn
             elif self.msg == "gated":
@@ -369,6 +376,8 @@ class MRgnODE(nn.Module):
                         else:
                             ph = ph + (torch.randn_like(ph) if mlv is None else (0.5 * mlv).exp() * torch.randn_like(ph))
                 m = a * m + (1 - a) * ph if self.msg == "phik" else ph
+                if self.msg_delay:
+                    dbuf = dbuf[1:] + [m]
                 if self.msg_lag == 3:
                     P2, P1 = P1, m
                     m = wl[..., 0] * m + m_lag

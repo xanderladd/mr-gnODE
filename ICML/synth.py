@@ -39,7 +39,7 @@ def save(name, obs, clean, inp, gt_comm, meta, extra=None):
     arrs.update({f"comm_{k.replace('->', '_to_')}": v.astype(np.float32) for k, v in gt_comm.items()})
     arrs["inp"] = inp.astype(np.float32)
     arrs.update({k: v.astype(np.float32) for k, v in (extra or {}).items()})
-    meta["splits"] = splits(inp.shape[0])
+    meta.setdefault("splits", splits(inp.shape[0]))          # IRCB conversions keep the released splits
     np.savez_compressed(path, meta=json.dumps(meta), **arrs)
     print("saved", path, {k: v.shape for k, v in arrs.items()})
     return path

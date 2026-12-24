@@ -26,7 +26,7 @@ def load_run(rd, d):
     m = MRgnODE(obs_dims, d["inp"].shape[-1], mode=a["mode"], d=a["d"], comm_dim=a["comm_dim"], hidden=a["hidden"],
                 ic_bins=a["ic_bins"], likelihood=a["likelihood"], use_comm=not a["no_comm"], vi=bool(a["vi"]),
                 msg=a.get("msg", "gated"), msg_ib=a.get("msg_ib", 0.0), tau_k=a.get("tau_k", 0.02),
-                u_inf=a.get("u_inf", 0), u_enc=a.get("u_enc", "causal"), u_prior=a.get("u_prior", "iid"), u_tau=a.get("u_tau", 5.0), price_dim=2 if a.get("yoto") else 0, msg_prior=a.get("msg_prior", "unit"), msg_lag=a.get("msg_lag", 2), u_shared=a.get("u_shared", 0), s_enc=a.get("s_enc", "open"), beta_s=a.get("beta_s", 1.0)).to(dev)
+                u_inf=a.get("u_inf", 0), u_enc=a.get("u_enc", "causal"), u_prior=a.get("u_prior", "iid"), u_tau=a.get("u_tau", 5.0), price_dim=2 if a.get("yoto") else 0, msg_prior=a.get("msg_prior", "unit"), msg_lag=a.get("msg_lag", 2), msg_delay=a.get("msg_delay", 0) if a.get("msg_delay", 0) > 0 else 0, u_shared=a.get("u_shared", 0), s_enc=a.get("s_enc", "open"), beta_s=a.get("beta_s", 1.0)).to(dev)
     sd = torch.load(os.path.join(rd, "model.pt"), map_location=dev)
     sd.setdefault("beta_s", m.beta_s)          # runs saved before beta_s became a buffer
     m.load_state_dict(sd)
@@ -34,7 +34,8 @@ def load_run(rd, d):
     rng = np.random.default_rng(1234)
     held_in = m.obs_mask.clone()
     for r, n in enumerate(obs_dims):
-        held_in[r, rng.choice(n, int(round(a["heldout"] * n)), replace=False)] = 0
+        ho = d["meta"].get("held_out_idx")
+        held_in[r, ho[r] if ho else rng.choice(n, int(round(a["heldout"] * n)), replace=False)] = 0
     return m, held_in, a
 
 

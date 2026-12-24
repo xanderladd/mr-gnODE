@@ -53,6 +53,8 @@ def get_args(argv=None):
     ap.add_argument("--geco_lr", type=float, default=0.1, help="log-rate of the beta_s controller per epoch")
     ap.add_argument("--s_enc", default="open", choices=["open", "closed"], help="shared-input posterior: open-loop GRU or the closed-loop controller")
     ap.add_argument("--u_shared", type=int, default=0, help="dims of one inferred input shared by all regions (priced once)")
+    ap.add_argument("--msg_delay", type=int, default=0, help="pure message delay in bins (>0 overrides msg_lag; target at t "
+                    "sees source state t-D). Set from a dataset's documented delay with --msg_delay -1")
     ap.add_argument("--msg_lag", type=int, default=2, choices=[0, 1, 2, 3], help="message delay in steps (2 = legacy; 3 = learned mixture of 0/1/2)")
     ap.add_argument("--cd_unit", default="entry", choices=["entry", "neuron"], help="coordinated dropout per entry, or whole neurons per trial")
     ap.add_argument("--u_prior", default="iid", choices=["iid", "ar1"], help="inferred-input prior")
@@ -257,6 +259,10 @@ def main(argv=None):
     torch.manual_seed(a.seed); np.random.seed(a.seed)
 
     d = synth.load(a.data)
+    if a.msg_delay < 0:                                     # documented delay of the dataset (IRCB: 0 relay, 1 DM, 6 CTS)
+        a.msg_delay = int(d["meta"]["message_delay"])
+        if a.msg_delay == 0:
+            a.msg_lag = 0
     lik, sp = d["meta"]["likelihood"], d["meta"]["splits"]
     obs_np, clean_np = pack(d)
     obs, clean = torch.tensor(obs_np, device=dev), torch.tensor(clean_np, device=dev)
@@ -270,7 +276,7 @@ def main(argv=None):
                     ic_bins=a.ic_bins, likelihood=lik, use_comm=not a.no_comm,
                     ic_noise=a.ic_noise, enc_drop=a.enc_drop, vi=bool(a.vi),
                     msg=a.msg, msg_ib=a.msg_ib, tau_k=a.tau_k, u_inf=a.u_inf, u_enc=a.u_enc, u_prior=a.u_prior, u_tau=a.u_tau,
-                    price_dim=2 if a.yoto else 0, msg_prior=a.msg_prior, msg_lag=a.msg_lag, u_shared=a.u_shared, s_enc=a.s_enc, beta_s=a.beta_s).to(dev)
+                    price_dim=2 if a.yoto else 0, msg_prior=a.msg_prior, msg_lag=a.msg_lag, msg_delay=a.msg_delay, u_shared=a.u_shared, s_enc=a.s_enc, beta_s=a.beta_s).to(dev)
     model.n_samp = a.n_samp
     beta_t = torch.zeros((), device=dev)                    # KL weight, warmed up in place (graph-safe)
     s_true = torch.zeros((), device=dev)                    # per-batch true objective (shared input at price 1)
@@ -286,7 +292,8 @@ def main(argv=None):
                 model.rate_scale.copy_(1.0 / mu.clamp_min(1e-3))
     held_in = model.obs_mask.clone()
     for r, n in enumerate(obs_dims):
-        held_in[r, rng.choice(n, int(round(a.heldout * n)), replace=False)] = 0
+        ho = d["meta"].get("held_out_idx")                  # IRCB: the benchmark's own held-out neurons
+        held_in[r, ho[r] if ho else rng.choice(n, int(round(a.heldout * n)), replace=False)] = 0
 
     tr = torch.tensor(sp["train"][:a.n_train] if a.n_train else sp["train"], device=dev)
     cm_all = torch.ones(len(obs), model.C, device=dev)                    # per-trial channel mask (perturbation trials)

@@ -1,0 +1,99 @@
+"""Score MR-gnODE fits on IRCB-26 datasets with IRCB's own evaluator (src/evaluation), and apply the frozen Occam
+procedure (K restarts of messages-only vs messages + closed-loop shared input; keep shared only if its mean test
+-ELBO is lower by z > 1.5 Welch standard errors; else messages).
+
+Prediction file per run (runs/<run>/preds_<v>.h5), every ordered area pair reported as a pathway:
+  v = "m":  pathway = the channel code m_t (formed from the source state at t; received D bins later) with
+            timing "emitted", plus each pathway's map into the target's dynamics (U_out weights x channel sign)
+            for the dynamic effectome.
+  v = "e":  pathway = the channel's effect on the target's latent state at t (U_out m_{t-D}), timing "received".
+  python ircb_eval.py cts_dm_1 [delayed_memory ...]   -> runs/ircb_eval_<task>.json + printed summary
+"""
+import os, sys, json, glob
+import numpy as np, torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import synth
+from paths import RUNS
+from perturb_eval import load_run
+from ircb_convert import IRCB, FOLDERS, DATA
+from occam_select import per_trial
+
+Z = 1.5
+ARMS = ("closed_sh0", "closedsc_sh2")
+
+
+def ircb():
+    sys.path.insert(0, IRCB)
+    from src.evaluation.predictions import save_predictions
+    from src.evaluation.evaluate import evaluate_file, EvalOptions
+    return save_predictions, evaluate_file, EvalOptions
+
+
+def predict(rd, d, bs=64):
+    from train import dev, pack
+    m, held_in, _ = load_run(rd, d); m.eval()
+    te = d["meta"]["splits"]["test"]
+    obs = torch.tensor(pack(d)[0][te], device=dev); inp = torch.zeros(d["inp"][te].shape, device=dev)
+    Y, M, E = [], [], []
+    with torch.no_grad():
+        for i in range(0, len(obs), bs):
+            o = m(obs[i:i + bs], inp[i:i + bs], held_in, sample=False, return_states=True)
+            Y.append(m.rate(o["y"]).cpu().numpy()); M.append(o["m"].cpu().numpy()); E.append(o["e"].cpu().numpy())
+    W = (m.U_out.w * m.comm_signs[:, None, None]).detach().cpu().numpy()        # [C, k, d]
+    pairs = list(zip(m.src.tolist(), m.tgt.tolist()))
+    return np.concatenate(Y), np.concatenate(M), np.concatenate(E), W, pairs
+
+
+def score_run(rd, d, task):
+    save_predictions, evaluate_file, EvalOptions = ircb()
+    areas, ns = d["meta"]["regions"], [o.shape[-1] for o in d["obs"]]
+    Y, M, E, W, pairs = predict(rd, d)
+    act = {a: Y[:, :, r, :ns[r]] for r, a in enumerate(areas)}
+    truth = os.path.join(DATA, FOLDERS[task], "test.h5")
+    res = {}
+    for v in ("m", "e"):
+        pw = {(areas[s], areas[t]): (M if v == "m" else E)[:, :, c] for c, (s, t) in enumerate(pairs)}
+        kw = dict(pathway_weights={(areas[s], areas[t]): W[c].T for c, (s, t) in enumerate(pairs)}) if v == "m" else {}
+        f = save_predictions(os.path.join(rd, f"preds_{v}.h5"), act, pathways=pw,
+                             timing="emitted" if v == "m" else "received", **kw)
+        sc = evaluate_file(truth, f, EvalOptions(content_tests=True))
+        res[v] = {f"{s.name}|{s.metric}": float(s.value) for s in sc}
+    return res
+
+
+def main(tasks):
+    for task in tasks:
+        d = synth.load(f"ircb_{task}")
+        out = {}
+        for arm in ARMS:
+            for rd in sorted(glob.glob(os.path.join(RUNS, f"ircb_ircb_{task}_{arm}_s*"))):
+                if not os.path.exists(os.path.join(rd, "metrics.json")):
+                    continue
+                cache = os.path.join(rd, "ircb_scores.json")
+                if os.path.exists(cache):
+                    r = json.load(open(cache))
+                else:
+                    r = dict(scores=score_run(rd, d, task), nelbo=float(per_trial(rd, d).mean()))
+                    json.dump(r, open(cache, "w"), indent=1)
+                out.setdefault(arm, {})[os.path.basename(rd)] = r
+                print(f"{task} {os.path.basename(rd)} -ELBO {r['nelbo']:.1f}", flush=True)
+        if all(len(out.get(a, {})) >= 2 for a in ARMS):
+            a, b = (np.array([r["nelbo"] for r in out[x].values()]) for x in ARMS)
+            se = np.sqrt(a.var(ddof=1) / len(a) + b.var(ddof=1) / len(b))
+            z = (a.mean() - b.mean()) / se
+            pick = ARMS[1] if z > Z else ARMS[0]
+            out["occam"] = dict(d_elbo=float(a.mean() - b.mean()), se=float(se), z=float(z), pick=pick,
+                                n=[len(a), len(b)])
+            print(f"{task}: shared better by {a.mean() - b.mean():+.2f} +- {se:.2f} nats/trial (z {z:+.2f}) -> {pick}")
+            keys = sorted({k for r in out[pick].values() for k in r["scores"]["m"]})
+            for v in ("m", "e"):
+                for k in keys:
+                    if any(w in k for w in ("effectome", "communication", "r2", "lag", "decision", "stimulus")):
+                        vals = [r["scores"][v].get(k, np.nan) for r in out[pick].values()]
+                        print(f"  [{v}] {k:55s} {np.nanmean(vals):+.3f}  {[round(x, 3) for x in vals]}")
+        json.dump(out, open(os.path.join(RUNS, f"ircb_eval_{task}.json"), "w"), indent=1)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:] or ["cts_dm_1", "delayed_memory"])
