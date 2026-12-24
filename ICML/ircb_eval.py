@@ -92,8 +92,12 @@ def main(tasks):
                     if any(w in k for w in ("effectome", "communication", "r2", "lag", "decision", "stimulus")):
                         vals = [r["scores"][v].get(k, np.nan) for r in out[pick].values()]
                         print(f"  [{v}] {k:55s} {np.nanmean(vals):+.3f}  {[round(x, 3) for x in vals]}")
-        json.dump(out, open(os.path.join(RUNS, f"ircb_eval_{task}.json"), "w"), indent=1)
+        json.dump(out, open(os.path.join(RUNS, f"ircb_eval_{task}{ARMS[0][len('closed_sh0'):]}.json"), "w"), indent=1)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:] or ["cts_dm_1", "delayed_memory"])
+    args = sys.argv[1:]
+    if "--suffix" in args:            # e.g. --suffix _d128 -> arms closed_sh0_d128 / closedsc_sh2_d128
+        i = args.index("--suffix"); suf = args[i + 1]; del args[i:i + 2]
+        ARMS = tuple(x + suf for x in ARMS)
+    main(args or ["cts_dm_1", "delayed_memory"])

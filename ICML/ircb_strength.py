@@ -35,8 +35,9 @@ if __name__ == "__main__":
     for task in TASKS:
         tn = true_dynamic(task) if "--dyn" in sys.argv else true_norms(task)
         g = json.load(open(os.path.join(RUNS, f"ircb_granger_{task}.json")))
-        out[task] = dict(true_norms={f"{s}->{t}": v for (s, t), v in tn.items()}, granger=rho(g["rows"], tn))
-        line = f"{task:15s} true norms {sorted(round(x) for x in tn.values())}  Granger rho {out[task]['granger']:+.2f}"
+        out[task] = dict(true_norms={f"{s}->{t}": v for (s, t), v in tn.items()}, granger=rho(g["rows"], tn),
+                         granger_contrib=rho(g["rows_contrib"], tn) if "rows_contrib" in g else np.nan)
+        line = (f"{task:15s} Granger rho dR2 {out[task]['granger']:+.2f} contribution {out[task]['granger_contrib']:+.2f}")
         f = os.path.join(RUNS, f"ircb_cut_{task}.json")
         if os.path.exists(f):
             c = json.load(open(f)); rh = {k: rho(r["rows"], tn) for k, r in c.items()}

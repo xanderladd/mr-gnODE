@@ -314,6 +314,12 @@ for bu in ["3", "10"]:
                               extra=INF + ["--u_enc", "closed", "--msg_lag", "2", "--beta_u", bu] + ex))
 GRIDS["price"] = PRICE
 
+# delayed memory is high-dimensional (32 PCs = 56-74% of each area's variance): latent d 32 caps R^2 ~.5; MR-LFADS
+# uses a 1024-unit generator / 64 factors per area. Capacity check at d 128 (seed-major).
+GRIDS["ircb_dm128"] = [dict(data="ircb_delayed_memory", seed=s, label=lab + "_d128", extra=IC + ex + ["--d", "128"])
+                       for s in range(5)
+                       for lab, ex in [("closed_sh0", ["--u_shared", "0"]), ("closedsc_sh2", ["--u_shared", "2", "--s_enc", "closed"])]]
+
 
 def run_name(tag, j):
     if "label" in j:

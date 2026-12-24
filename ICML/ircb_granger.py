@@ -36,7 +36,7 @@ def granger(task):
     R, T = len(X), X[0].shape[1]
     own = [np.concatenate([pcs(x, KT, tr)[:, D - l - 1:T - l - 1] for l in range(min(2, D))], -1) for x in X]   # lags 1..2
     src = [pcs(x, KS, tr)[:, :T - D] for x in X]                                                         # lag D
-    rows = []
+    rows, rows_c = [], []
     for t in range(R):
         Y = X[t][:, D:]
         feats = {s: src[s] for s in range(R) if s != t}
@@ -45,12 +45,23 @@ def granger(task):
             f = lambda idx: (F[idx].reshape(-1, F.shape[-1]), Y[idx].reshape(-1, Y.shape[-1]))
             return ridge_r2(*f(tr), *f(te))
         full = r2_of(list(feats))
-        for s in feats:
+        # contribution size: L2 over test of each source block's fitted term W_s x_s (cf. IRCB dynamic effectome)
+        F = np.concatenate([own[t]] + [feats[s] for s in feats], -1)
+        A, B = F[tr].reshape(-1, F.shape[-1]), Y[tr].reshape(-1, Y.shape[-1])
+        mf = A.mean(0); A = A - mf
+        W = np.linalg.solve(A.T @ A + LAM * len(A) * np.eye(A.shape[1]), A.T @ (B - B.mean(0)))
+        Fte = F[te].reshape(-1, F.shape[-1]) - mf
+        o = own[t].shape[-1]
+        for i, s in enumerate(feats):
+            blk = slice(o + i * KS, o + (i + 1) * KS)
             rows.append((s, t, float(full - r2_of([q for q in feats if q != s]))))
+            rows_c.append((s, t, float(np.sqrt(((Fte[:, blk] @ W[blk]) ** 2).sum()))))
     sm = summarize(rows, d["meta"]["graph"])
     print(f"{task} Granger (lag {D})  true {sm['true_mean']:.4f} (min {sm['true_min']:.4f})  absent {sm['absent_mean']:.4f} "
           f"(max {sm['absent_max']:.4f})  AUC {sm['auc']:.2f}  r {sm['pearson']:.2f}  p {sm['p_perm']:.3f}", flush=True)
-    json.dump(dict(rows=rows, **sm), open(os.path.join(RUNS, f"ircb_granger_{task}.json"), "w"), indent=1)
+    smc = summarize(rows_c, d["meta"]["graph"])
+    print(f"{task} Granger contribution size  AUC {smc['auc']:.2f}  r {smc['pearson']:.2f}", flush=True)
+    json.dump(dict(rows=rows, rows_contrib=rows_c, contrib=smc, **sm), open(os.path.join(RUNS, f"ircb_granger_{task}.json"), "w"), indent=1)
     return sm
 
 
