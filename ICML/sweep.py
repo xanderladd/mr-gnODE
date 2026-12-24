@@ -280,7 +280,7 @@ GRIDS["ablate"] = GRIDS["ablate"] + W8
 # and messages, common is not (shared wins by ~9 nats) -> Occam tie-breaker: shared input priced 1+eps
 W9 = [dict(data=d, seed=s, label=f"closedsc{bs.replace('.', '')}_lag2_sh2",
            extra=INF + ["--u_enc", "closed", "--msg_lag", "2", "--u_shared", "2", "--s_enc", "closed", "--beta_s", bs])
-      for d in ["mrnn_common", "mrnn_nocomm", "mrnn_chain", "mrnn_comm"] for s in [0, 1] for bs in ["1.25", "1.5", "2.0"]]
+      for d in ["mrnn_common", "mrnn_nocomm", "mrnn_chain", "mrnn_comm"] for s in [0, 1] for bs in ["1.1", "1.25", "1.5", "2.0"]]
 GRIDS["ablate"] = GRIDS["ablate"] + W9
 MRNN_IC = []                       # same IC-window test on the hand-built RNNs (known inputs)
 for d in ["mrnn_chain", "mrnn_comm", "mrnn_common"]:
@@ -335,3 +335,9 @@ if __name__ == "__main__":
                       f"\n    {last[0] if last else ''}", flush=True)
     print("SWEEP DONE", flush=True)
 
+# wave 11 (loop iteration 3b): fixed beta_s is a switch (1.0: comm lost; 1.5: common false) -> lexicographic Occam:
+# raise beta_s only while the true ELBO stays within delta nats/trial of its best (train.py --s_geco delta)
+W11 = [dict(data=d, seed=s, label=f"closedgeco{dl}_lag2_sh2",
+            extra=INF + ["--u_enc", "closed", "--msg_lag", "2", "--u_shared", "2", "--s_enc", "closed", "--s_geco", dl])
+       for d in ["mrnn_common", "mrnn_nocomm", "mrnn_chain", "mrnn_comm"] for s in [0, 1] for dl in ["2", "5"]]
+GRIDS["ablate"] = GRIDS["ablate"] + W11

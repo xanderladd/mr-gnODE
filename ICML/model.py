@@ -100,7 +100,7 @@ class MRgnODE(nn.Module):
         # s_enc "closed": the shared input comes from the same closed-loop controller as the private inputs
         # (the open-loop shared posterior is inefficient and over-pays nats); needs u_enc "closed"
         self.s_closed = bool(u_shared) and s_enc == "closed"
-        self.beta_s = beta_s          # relative price of the shared input (1 = same nats price as private inputs)
+        self.register_buffer("beta_s", torch.tensor(float(beta_s)))   # relative price of the shared input (1 = same as private inputs; train.py may adapt it)
         assert not self.s_closed or u_enc == "closed"
         assert u_shared == 0 or u_inf > 0
         # price conditioning (YOTO-style): the information prices (log beta_u, log beta_m), scaled to [-1,1], are given
@@ -222,6 +222,7 @@ class MRgnODE(nn.Module):
                 kl_u, cst, u_prev, UM = obs.new_zeros(self.R, B), obs.new_zeros(B, self.u_ctrl.hidden_size), None, []
                 s_prev = None
                 smp = self.training if sample is None else sample
+            ks_tot = obs.new_zeros(B)                                       # raw shared-input nats [B]
             if self.u_inf and not closed:
                 venc = torch.cat([vis, price[:, None, None].expand(B, T, self.R, self.P)], -1) if self.P else vis
                 if self.u_enc == "global":
@@ -261,6 +262,7 @@ class MRgnODE(nn.Module):
                     smu, slv = zs[..., :self.u_shared], zs[..., self.u_shared:].clamp(-8, 4)
                     kl_s = ar1_kl(smu, slv, self.s_prior_mu, self.s_prior_lv, self.s_tau_raw)    # [B]
                     kl_u = kl_u + self.beta_s * kl_s[None] / self.R         # charged once in total
+                    ks_tot = kl_s
                     ss = smu + (0.5 * slv).exp() * torch.randn_like(smu) if (self.training if sample is None else sample) else smu
                     U = torch.cat([U, ss.permute(1, 0, 2)[:, None].expand(T, self.R, B, self.u_shared)], -1)
             e0 = vis[:, :self.ic_bins].permute(2, 0, 1, 3).reshape(self.R, B, -1)
@@ -331,7 +333,9 @@ class MRgnODE(nn.Module):
                     if s_prev is not None:
                         sa = ar_coef(self.s_tau_raw)
                         spm, splv = spm + sa * (s_prev - spm), splv + torch.log1p(-sa * sa)
-                    kl_u = kl_u + self.beta_s * (0.5 * (splv - slv + (slv.exp() + (smu - spm) ** 2) / splv.exp() - 1).sum(-1))[None] / self.R
+                    ks_t = (0.5 * (splv - slv + (slv.exp() + (smu - spm) ** 2) / splv.exp() - 1).sum(-1))
+                    kl_u = kl_u + self.beta_s * ks_t[None] / self.R
+                    ks_tot = ks_tot + ks_t
                     s_prev = st
                     Ut = torch.cat([Ut, st[None].expand(self.R, B, self.u_shared)], -1)
             hx = torch.cat([h + cin, Ut], -1)
@@ -390,6 +394,8 @@ class MRgnODE(nn.Module):
             out["kl"] = kl.transpose(0, 1)                                  # [B,R]
         if self.mode == "latent" and self.u_inf:
             out["kl_u"] = kl_u.transpose(0, 1)                              # [B,R] nats summed over time
+            if self.u_shared:
+                out["kl_s"] = ks_tot                                        # [B] raw shared-input nats (unpriced)
             if return_states:
                 out["u"] = torch.stack(UM, 2).permute(1, 2, 0, 3) if closed else umu.permute(1, 2, 0, 3)   # [B,T,R,u_inf] means
         if self.msg != "gated" and self.msg_ib > 0:

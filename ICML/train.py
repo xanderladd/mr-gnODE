@@ -48,6 +48,9 @@ def get_args(argv=None):
     ap.add_argument("--u_inf", type=int, default=0, help="inferred input dims per region (step 3; 0 = off)")
     ap.add_argument("--u_enc", default="causal", choices=["causal", "bidir", "global", "closed"])
     ap.add_argument("--beta_s", type=float, default=1.0, help="relative price of the shared input (Occam tie-breaker > 1)")
+    ap.add_argument("--s_geco", type=float, default=0.0, help="lexicographic Occam: raise beta_s while the true ELBO stays "
+                    "within this many nats/trial of its best (0 = off; beta_s fixed)")
+    ap.add_argument("--geco_lr", type=float, default=0.1, help="log-rate of the beta_s controller per epoch")
     ap.add_argument("--s_enc", default="open", choices=["open", "closed"], help="shared-input posterior: open-loop GRU or the closed-loop controller")
     ap.add_argument("--u_shared", type=int, default=0, help="dims of one inferred input shared by all regions (priced once)")
     ap.add_argument("--msg_lag", type=int, default=2, choices=[0, 1, 2, 3], help="message delay in steps (2 = legacy; 3 = learned mixture of 0/1/2)")
@@ -270,6 +273,7 @@ def main(argv=None):
                     price_dim=2 if a.yoto else 0, msg_prior=a.msg_prior, msg_lag=a.msg_lag, u_shared=a.u_shared, s_enc=a.s_enc, beta_s=a.beta_s).to(dev)
     model.n_samp = a.n_samp
     beta_t = torch.zeros((), device=dev)                    # KL weight, warmed up in place (graph-safe)
+    s_true = torch.zeros((), device=dev)                    # per-batch true objective (shared input at price 1)
     ib_t = torch.zeros((), device=dev)                      # message-info weight, same warm-up
     bu_t = torch.zeros((), device=dev)                      # inferred-input KL weight, same warm-up
     kl_norm = obs.shape[1] * sum(obs_dims)                  # ELBO per observed entry, same scale as the NLL
@@ -325,6 +329,8 @@ def main(argv=None):
             loss = loss + beta_t * kl
         if "kl_u" in o:
             loss = loss + bu_t * (wu * o["kl_u"].sum(1)).mean() / kl_norm
+        if "kl_s" in o:   # true (beta_s = 1) objective, for the lexicographic controller
+            s_true.copy_((loss - (model.beta_s - 1) * bu_t * o["kl_s"].mean() / kl_norm).detach())
         if "msg_nats" in o:
             loss = loss + ib_t * (wm * o["msg_nats"].sum(1)).mean() / kl_norm
         loss.backward()
@@ -349,6 +355,7 @@ def main(argv=None):
     print(f"[{name}] params {cfg['n_params']}  train {len(tr)}  T {obs.shape[1]}  R {R}", flush=True)
 
     best, best_ep, t0 = 1e9, 0, time.time()
+    j_best = 1e9
     for ep in range(a.epochs):
         model.train()
         if a.vi:
@@ -356,7 +363,7 @@ def main(argv=None):
         ib_t.fill_(a.msg_ib * min(1.0, ep / max(1, a.kl_warm)))
         bu_t.fill_(a.beta_u * min(1.0, ep / max(1, a.kl_warm)))
         perm = tr[torch.randperm(len(tr), device=dev)]
-        tl, nb = torch.zeros((), device=dev), 0
+        tl, nb, tj = torch.zeros((), device=dev), 0, torch.zeros((), device=dev)
         for i in range(0, len(perm) - bs + 1, bs):                    # fixed-size batches (graph needs static shapes)
             b = perm[i:i + bs]
             s_obs.copy_(obs[b]); s_inp.copy_(inp[b]); s_cm.copy_(cm_all[b])
@@ -364,6 +371,7 @@ def main(argv=None):
                 graph.replay(); tl += s_loss.detach()
             else:
                 opt.zero_grad(set_to_none=True); tl += train_step().detach()
+            tj += s_true
             nb += 1
         model.eval()
         with torch.no_grad():
@@ -384,6 +392,13 @@ def main(argv=None):
                 bad = 0
         lr_now = float(opt.param_groups[0]["lr"])
         rec = dict(ep=ep, train=tl.item() / nb, val=vl, lr=lr_now, t=time.time() - t0)
+        if a.s_geco > 0 and ep >= a.kl_warm:   # lexicographic Occam controller on the shared-input price
+            J = tj.item() / nb
+            j_best = min(j_best, J) if ep > a.kl_warm else J
+            if ep >= a.kl_warm + 10:
+                dl = a.s_geco / kl_norm                                    # tolerance per entry
+                model.beta_s.mul_(float(np.exp(a.geco_lr * np.clip((dl - (J - j_best)) / dl, -3, 1)))).clamp_(1.0, 100.0)
+            rec.update(J=J, beta_s=float(model.beta_s))
         if ep % 20 == 0:
             p = predict(model, obs[va], inp[va], held_in)
             rec["val_r2_clean"] = [r2(p[:, :, r], clean_np[sp["val"]][:, :, r], model.obs_mask[r].cpu().numpy()) for r in range(R)]
@@ -391,10 +406,12 @@ def main(argv=None):
         if vl < best - 1e-5 and (not (a.vi or a.msg_ib or a.u_inf) or ep >= a.kl_warm):   # no selection during KL warm-up
             best, best_ep = vl, ep
             torch.save(model.state_dict(), os.path.join(out_dir, "model.pt"))
+        elif a.s_geco > 0 and ep >= a.kl_warm:     # lexicographic run: keep the latest state (ties do not improve val)
+            torch.save(model.state_dict(), os.path.join(out_dir, "model.pt"))
         if ep % 20 == 0 or ep == a.epochs - 1:
             el = time.time() - t0
             eta = el / (ep + 1) * (min(a.epochs, best_ep + a.patience + 1) - ep - 1)
-            print(f"[{name}] ep {ep:4d} train {rec['train']:.5f} val {vl:.5f} best@{best_ep} "
+            print(f"[{name}] ep {ep:4d} train {rec['train']:.5f} val {vl:.5f} best@{best_ep} " + (f"beta_s {float(model.beta_s):.2f} " if a.s_geco else "") +
                   f"r2val {[round(x, 3) for x in rec.get('val_r2_clean', [])]} {el/(ep+1):.2f}s/ep ETA<= {eta/60:.1f}m", flush=True)
         if ep - max(best_ep, a.kl_warm if (a.vi or a.msg_ib or a.u_inf) else 0) > a.patience:
             break
