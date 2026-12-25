@@ -337,6 +337,10 @@ GRIDS["fix"] = ([dict(data="ircb_delayed_memory", seed=s, label=lab + "_h128", e
                    for s in range(3)
                    for lab, ex in [("closed_lag0_sh0", ["--u_shared", "0"]), ("closedsc_lag0_sh2", ["--u_shared", "2", "--s_enc", "closed"])]])
 
+# frozen rule v2 (FROZEN_RULE.md): same ensemble, dynamics MLP hidden 128.
+GRIDS["ens128"] = [dict(data=d, seed=s, label=lab + "_h128", extra=CLT + ex + ["--hidden", "128"])
+                   for s in range(5) for d in ENS_NETS for lab, ex in ARMS_T]
+
 
 def run_name(tag, j):
     if "label" in j:
