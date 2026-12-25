@@ -355,6 +355,12 @@ GRIDS["chen_explore2"] = [dict(data=d + "_ti", seed=0, label=f"ti_lag{lg}_sh0_h1
                                + ["--u_shared", "0", "--hidden", "128"])
                           for d in CHEN_EXPLORE for lg in (1, 2)]
 
+# Chen diagnostic 3: message-favouring prices (raise beta_u), task inputs, lag 1. Diagnostic only: on the toy nets
+# beta_u 10 creates false communication, so this cannot be a selection rule; it asks whether the dip is reachable.
+GRIDS["chen_explore3"] = [dict(data=d + "_ti", seed=0, label=f"ti_lag1_bu{bu}_sh0_h128",
+                               extra=GRIDS["chen_explore2"][0]["extra"] + ["--beta_u", str(bu)])
+                          for d in CHEN_EXPLORE for bu in (3, 10)]
+
 
 def run_name(tag, j):
     if "label" in j:
