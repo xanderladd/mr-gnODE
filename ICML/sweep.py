@@ -341,6 +341,12 @@ GRIDS["fix"] = ([dict(data="ircb_delayed_memory", seed=s, label=lab + "_h128", e
 GRIDS["ens128"] = [dict(data=d, seed=s, label=lab + "_h128", extra=CLT + ex + ["--hidden", "128"])
                    for s in range(5) for d in ENS_NETS for lab, ex in ARMS_T]
 
+# Chen 2024 exploration (2026-12-25): frozen-rule model (FROZEN_RULE.md, lag 2, hidden 128), control trials only,
+# 1 restart per arm on 4 sessions with ALM + thalamus + striatum and many photoinhibition trials.
+CHEN_EXPLORE = ["chen_440956_20190210", "chen_442571_20190303", "chen_484673_20210428", "chen_484673_20210508"]
+GRIDS["chen_explore"] = [dict(data=d, seed=0, label=lab + "_h128", extra=CLT + ex + ["--hidden", "128"])
+                         for d in CHEN_EXPLORE for lab, ex in ARMS_T]
+
 
 def run_name(tag, j):
     if "label" in j:

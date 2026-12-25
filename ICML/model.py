@@ -113,6 +113,9 @@ class MRgnODE(nn.Module):
         # "ar1n" = AR(1) channel noise with unit innovations and an AR(1) prior of the same covariance: the KL is only
         # the unpredictable part of the code, 0.5*sum (d_t - a d_{t-1})^2, so a constant (dead) channel costs 0 nats
         self.price_default = None      # [P] used when forward gets no price (evaluation at a chosen price)
+        self.u_rec = None              # eval: record each step's full input [R,B,U] (list)
+        self.u_fix = None              # eval: replay recorded inputs instead of encoding (inputs cannot compensate)
+        self.cut_from = None           # eval: apply cmask only from this bin on (time-resolved silencing)
         self.u_cut = None              # forecasting: inferred inputs after bin u_cut replaced by the prior prediction
         pairs = [(s, t) for s in range(R) for t in range(R) if s != t]     # same channel order as original
         self.C = len(pairs)
@@ -307,7 +310,9 @@ class MRgnODE(nn.Module):
             P1 = P2 = obs.new_zeros(self.C, B, self.k)
         if self.msg_delay:
             dbuf = [obs.new_zeros(self.C, B, self.k)] * self.msg_delay
+        sgn_all = sgn
         for t in range(T):
+            sgn = sgn_all if (self.cut_from is None or t >= self.cut_from) else self.comm_signs[:, None, None]
             if self.msg_delay:
                 e = self.U_out(dbuf[0]) * sgn
             elif self.msg_lag == 3:                                               # lagged part of this step's message
@@ -345,6 +350,10 @@ class MRgnODE(nn.Module):
                     ks_tot = ks_tot + ks_t
                     s_prev = st
                     Ut = torch.cat([Ut, st[None].expand(self.R, B, self.u_shared)], -1)
+            if self.u_rec is not None:
+                self.u_rec.append(Ut)
+            if self.u_fix is not None:
+                Ut = self.u_fix[t]
             hx = torch.cat([h + cin, Ut], -1)
             hs = h if self.msg_lag == 2 else None
             h_prev = h
