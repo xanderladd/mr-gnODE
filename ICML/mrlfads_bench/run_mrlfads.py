@@ -21,6 +21,17 @@ if WIN:
     torch.compile = lambda fn=None, **kw: fn if fn is not None else (lambda f: f)   # no dynamo on Windows
 from mrlfads.run import run
 
+# Checkpoint files only, training is unchanged. Lightning 2.1.4 makes last.ckpt a symlink to the last file it saved: before the
+# first numbered checkpoint that is last.ckpt itself (the real file is lost), and after a resume the first save writes through
+# the link into a numbered checkpoint. So: last.ckpt is a real file every epoch, and every save is written aside, then renamed.
+import lightning_fabric.plugins.io.torch_io as torch_io
+from pytorch_lightning.callbacks import ModelCheckpoint
+def atomic_save(checkpoint, filepath):
+    tmp = f"{filepath}.tmp"
+    torch.save(checkpoint, tmp); os.replace(tmp, filepath)
+torch_io._atomic_save = atomic_save
+ModelCheckpoint._link_checkpoint = staticmethod(lambda trainer, filepath, linkpath: trainer.save_checkpoint(linkpath))
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--cfg", default="delayed_memory")
 ap.add_argument("--name", required=True)
@@ -45,6 +56,9 @@ last = out / "lightning_checkpoints" / "last.ckpt"
 t0 = time.time()
 if last.exists():
     print("resuming from", last, flush=True)
+    m = out / "csv_logs" / "metrics.csv"     # lightning 2.1.4 cannot append to an earlier session's csv; keep it as a numbered part
+    if m.exists():
+        m.rename(m.with_name(f"metrics_part{len(list(m.parent.glob('metrics_part*.csv')))}.csv"))
     res = run(config_path=str(out / "configs" / "main.yaml"), train=True, overrides=ov, checkpoint_dir=str(out),
               checkpoint_override="last.ckpt", copy_files=False)
 else:

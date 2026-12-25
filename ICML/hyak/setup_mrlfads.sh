@@ -21,7 +21,7 @@ EOP
 # env: the authors' pinned versions (torch 2.1.2 cu121 wheel on Linux, lightning 2.1.4); no ray / jupyter
 [ -x $PY ] || uv venv --python 3.11 $SCR/envs/mrlfads
 grep -v -E '^(ray|jupyter|ipywidgets)' $MRG_ROOT/external/MR-LFADS/requirements.txt | grep -v '^#' | grep -v '^$' > $SCR/envs/req_mrlfads.txt
-uv pip install --python $PY -r $SCR/envs/req_mrlfads.txt pandas
+uv pip install --python $PY -r $SCR/envs/req_mrlfads.txt pandas ipython "setuptools<81"   # ipython: imported by the authors' callbacks (jupyter, skipped above, used to bring it); setuptools: lightning 2.1.4 imports pkg_resources, dropped from newer versions
 uv pip install --python $PY --no-deps -e $MRG_ROOT/external/MR-LFADS
 
 # IRCB-26 Gaussian datasets (Hugging Face ircb/IRCB-26, CC BY 4.0), saved unchanged

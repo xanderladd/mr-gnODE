@@ -11,6 +11,7 @@
 #SBATCH --mem=64G
 #SBATCH -t 24:00:00
 #SBATCH --requeue
+#SBATCH --open-mode=append
 #SBATCH -o /gscratch/stf/aladd38/mrgnode/slurm/%x-%A_%a.out
 set -uo pipefail
 source /gscratch/stf/aladd38/mrgnode/mr-gnODE/ICML/hyak/env.sh
@@ -24,4 +25,4 @@ nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 cd $REPO/ICML/mrlfads_bench
 $PY run_mrlfads.py --cfg ${CFGS[$k]} --name $NAME --seed $((42 + s)) --epochs ${EPOCHS:-350} && \
   $PY export_ircb.py $MRG_ROOT/runs/mrlfads/$NAME
-echo "[job] exit $? at $(date)"
+rc=$?; echo "[job] exit $rc at $(date)"; exit $rc   # pass failures on to Slurm
