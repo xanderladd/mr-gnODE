@@ -12,6 +12,7 @@
 #SBATCH -t 24:00:00
 #SBATCH --requeue
 #SBATCH --open-mode=append
+#SBATCH --exclude=z3005,z3006   # P100s: too old for torch.compile (triton)
 #SBATCH -o /gscratch/stf/aladd38/mrgnode/slurm/%x-%A_%a.out
 set -uo pipefail
 source /gscratch/stf/aladd38/mrgnode/mr-gnODE/ICML/hyak/env.sh
