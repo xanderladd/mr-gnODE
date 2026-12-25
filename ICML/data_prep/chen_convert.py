@@ -12,6 +12,9 @@ Choices fixed before any fit (see FROZEN_RULE.md):
 
   python data_prep/chen_convert.py SESSION_SUBSTRING [...]     -> data/synth/chen_<mouse>_<date>.npz (+ _stim.npz)
   python data_prep/chen_convert.py --all
+  --task_inp: also write chen_<id>_ti.npz whose inputs are the KNOWN task variables, identical for every region:
+    [sample epoch x instructed left, sample epoch x instructed right, delay epoch] (0/1 per bin). Licks are behaviour,
+    not inputs, and are not given.
 """
 import os, sys, json, glob, argparse
 import numpy as np, h5py
@@ -32,7 +35,23 @@ def bin_counts(st, refs):
     return np.stack([np.histogram(st - r, EDGES)[0] for r in refs]).astype(np.float32)   # [trials, T]
 
 
-def convert(path):
+def task_inputs(refs, tst, instr, ss_t, se_t, ds, de_t):
+    """[trials, T, 3]: sample x left, sample x right, delay; times relative to each trial's reference."""
+    c = EDGES[:-1] + BIN / 2
+    out = np.zeros((len(refs), len(c), 3), np.float32)
+    for k, r in enumerate(refs):
+        ti = np.searchsorted(tst, r, side="right") - 1
+        lr = 0 if instr[ti] == "left" else 1
+        i = np.searchsorted(ss_t, r, side="right") - 1
+        if i >= 0:
+            out[k, :, lr] = (c + r >= ss_t[i]) & (c + r < se_t[i])
+        j = np.searchsorted(ds, r, side="right") - 1
+        if j >= 0:
+            out[k, :, 2] = (c + r >= ds[j]) & (c + r < de_t[j])
+    return out
+
+
+def convert(path, task_inp=False):
     with h5py.File(path, "r") as h:
         u = h["units"]
         cls, anno = dec(u["classification"][:]), dec(u["anno_name"][:])
@@ -40,6 +59,10 @@ def convert(path):
         be = h["acquisition/BehavioralEvents"]
         ds = be["delay_start_times/timestamps"][:]
         ps = np.sort(be["photostim_start_times/timestamps"][:])
+        ss_t, se_t = be["sample_start_times/timestamps"][:], be["sample_stop_times/timestamps"][:]
+        de_t = be["delay_stop_times/timestamps"][:]
+        tr = h["intervals/trials"]
+        tst = tr["start_time"][:]; instr = dec(tr["trial_instruction"][:])
         good = [i for i, c in enumerate(cls) if c == "good" and coarse(anno[i])]
         spikes = {i: np.sort(u["spike_times"][(idx[i - 1] if i else 0):idx[i]]) for i in good}
     off = np.array([p - ds[ds <= p][-1] for p in ps if (ds <= p).any()])
@@ -73,6 +96,13 @@ def convert(path):
     synth.save(name, obs, obs, inp, {}, meta)
     np.savez_compressed(os.path.join(synth.SYNTH, name + "_stim.npz"), meta=json.dumps(meta),
                         **{f"obs_{k}": o for k, o in enumerate(sobs)})
+    if task_inp:
+        ti = task_inputs(ctl, tst, instr, ss_t, se_t, ds, de_t)
+        inp_t = np.repeat(ti[:, :, None], len(regs), 2)
+        synth.save(name + "_ti", obs, obs, inp_t, {}, dict(meta, note=meta["note"] + "; inputs = known task variables"))
+        tis = task_inputs(stim, tst, instr, ss_t, se_t, ds, de_t)
+        np.savez_compressed(os.path.join(synth.SYNTH, name + "_ti_stim.npz"), meta=json.dumps(meta), inp=np.repeat(tis[:, :, None], len(regs), 2),
+                            **{f"obs_{k}": o for k, o in enumerate(sobs)})
     print(name, "regions", meta["units"], "ctl", n, "stim", len(stim), f"offset {off_mode:.2f}s")
     return name
 
@@ -80,10 +110,11 @@ def convert(path):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("sessions", nargs="*"); ap.add_argument("--all", action="store_true")
+    ap.add_argument("--task_inp", action="store_true")
     a = ap.parse_args()
     files = sorted(glob.glob(os.path.join(RAW, "*.nwb")))
     if not a.all:
         files = [f for f in files if any(s in f for s in a.sessions)]
     for k, f in enumerate(files):
         print(f"[{k+1}/{len(files)}]", flush=True, end=" ")
-        convert(f)
+        convert(f, a.task_inp)

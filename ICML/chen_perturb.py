@@ -91,7 +91,9 @@ def main(patterns):
             obs, _ = pack(d)
             te = sp["test"]
             m, held_in, a = load_run(rd, d)
-            inp = torch.zeros_like(torch.tensor(d["inp"][te], device=dev))
+            inp = torch.tensor(d["inp"][te], device=dev)
+            if a.get("no_task_inp"):
+                inp = torch.zeros_like(inp)
             base, cut = model_effect(m, torch.tensor(obs[te], device=dev), inp, held_in, sb)
             rb = ridge_effect(d, sobs, sp, R)
             res = dict(run=os.path.basename(rd), data=cfg["data"], regions={})

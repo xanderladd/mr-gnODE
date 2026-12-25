@@ -347,6 +347,14 @@ CHEN_EXPLORE = ["chen_440956_20190210", "chen_442571_20190303", "chen_484673_202
 GRIDS["chen_explore"] = [dict(data=d, seed=0, label=lab + "_h128", extra=CLT + ex + ["--hidden", "128"])
                          for d in CHEN_EXPLORE for lab, ex in ARMS_T]
 
+# Chen exploration 2: known task inputs (sample x instruction, delay) + inferred inputs, message lag 1 vs 2 bins
+# (25 ms bins; ALM -> thalamus/striatum latency < 25 ms), messages-only arm. Exploratory, not the frozen rule.
+CLT_TI = [x for x in CLT if x != "--no_task_inp"]
+GRIDS["chen_explore2"] = [dict(data=d + "_ti", seed=0, label=f"ti_lag{lg}_sh0_h128",
+                               extra=[x if x != "2" or CLT_TI[i - 1] != "--msg_lag" else str(lg) for i, x in enumerate(CLT_TI)]
+                               + ["--u_shared", "0", "--hidden", "128"])
+                          for d in CHEN_EXPLORE for lg in (1, 2)]
+
 
 def run_name(tag, j):
     if "label" in j:
