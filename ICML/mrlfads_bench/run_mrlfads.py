@@ -32,6 +32,20 @@ def atomic_save(checkpoint, filepath):
 torch_io._atomic_save = atomic_save
 ModelCheckpoint._link_checkpoint = staticmethod(lambda trainer, filepath, linkpath: trainer.save_checkpoint(linkpath))
 
+# The authors skip a batch whose loss is NaN (model.py: "Allowing algorithm to not error out", return None). That leaves no gradients,
+# and their torch 2.1.2 raises on clipping an empty list. So: nothing to clip -> no clipping, the batch is skipped as intended, and logged.
+clip_value_ = torch.nn.utils.clip_grad_value_
+n_skipped = 0
+def clip_grad_value_(parameters, clip_value, **kw):
+    global n_skipped
+    parameters = [parameters] if isinstance(parameters, torch.Tensor) else list(parameters)
+    if all(p.grad is None for p in parameters):
+        n_skipped += 1
+        print(f"[skip] NaN loss, batch skipped ({n_skipped} since this start)", flush=True)
+        return
+    clip_value_(parameters, clip_value, **kw)
+torch.nn.utils.clip_grad_value_ = clip_grad_value_
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--cfg", default="delayed_memory")
 ap.add_argument("--name", required=True)
