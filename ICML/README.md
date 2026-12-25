@@ -3,6 +3,8 @@
 Code lives here; data and run outputs live on `D:/mr-gnODE/ICML` (same layout; see `paths.py`, override with `MRG_DATA`).
 Env: `c:/Users/xander/code/multi_region_env` (torch 2.6 + CUDA).
 
+**Hyak agent: MR-LFADS head-to-head -> read `hyak/HYAK_MRLFADS.md`.**
+
 | file | what |
 |---|---|
 | `paths.py` | repo/data-drive paths |

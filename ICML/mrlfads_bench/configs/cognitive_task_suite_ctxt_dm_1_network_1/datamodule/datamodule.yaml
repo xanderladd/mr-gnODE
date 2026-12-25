@@ -1,0 +1,21 @@
+_target_: mrlfads.datamodules.PresplitDataModule
+filename: ircb_cognitive_task_suite_ctxt_dm_1_network_1_gaussian
+session_idxs:
+- 0
+area_names:
+- A0
+- A1
+- A2
+- A3
+batch_size: 16
+load_info: true
+info:
+- message-mesgs
+- truth-amp1
+- truth-amp2
+- truth-fix
+- truth-resp
+- truth-sacc
+- truth-stim1
+- truth-stim2
+- truth-task

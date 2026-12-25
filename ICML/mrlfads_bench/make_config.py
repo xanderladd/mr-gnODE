@@ -8,7 +8,8 @@ import argparse, copy, h5py, yaml
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DATA = Path("D:/mr-gnODE/ICML/data/ircb")
+import os
+DATA = Path(os.environ.get("MRG_ROOT", "D:/mr-gnODE/ICML")) / "data" / "ircb"
 ap = argparse.ArgumentParser()
 ap.add_argument("dataset")
 ap.add_argument("--co", type=int, default=6)
