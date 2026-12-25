@@ -112,10 +112,10 @@ def plot(res):
             if nn:
                 b.bar(i + (j - 0.5) * 0.38, np.mean([f(n) for n in nn]), 0.36, color=col[k], alpha=1.0 if j == 0 else 0.5,
                       edgecolor="white", linewidth=2)
-    b.set_xticks(range(4)); b.set_xticklabels([lab[k] for k, _ in meth]); b.set_ylim(0, 1.05)
+    b.set_xticks(range(4)); b.set_xticklabels([lab[k] for k, _ in meth]); b.set_ylim(0, 1.3); b.set_yticks([0, .2, .4, .6, .8, 1])
     b.set_ylabel("fraction of control nets with false communication")
     b.set_title("B  controls (solid: common drive, light: independent)", loc="left", fontsize=10)
-    b.text(0.02, 0.97, "false = reliance > 0.1 (ours, mp-srSLDS)\nor any absent pathway p<.05 (Granger, RRR)",
+    b.text(0.02, 0.98, "false = reliance > 0.1 (ours, mp-srSLDS)\nor any absent pathway p<.05 (Granger, RRR)",
            transform=b.transAxes, fontsize=7.5, va="top", color="#555")
     # C: comm/chain estimate vs truth
     c = ax[2]
