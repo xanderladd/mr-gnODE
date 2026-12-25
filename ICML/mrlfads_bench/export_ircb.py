@@ -12,7 +12,7 @@
     first generated bin for activity and zeros for pathways, and reported as `pad_bins`.
 Paths: MRG_ROOT (default D:/mr-gnODE/ICML) holds external/MR-LFADS, external/IRCB-26, data/ircb.
 """
-import os, sys, json, glob, argparse
+import os, sys, json, glob, argparse, functools
 from pathlib import Path
 import numpy as np
 
@@ -70,7 +70,11 @@ def main():
             pc = T - c.shape[1]
             pw[(sr, tg)] = np.concatenate([np.zeros((B, pc, c.shape[2])), c], 1).astype(np.float32) if pc else c.astype(np.float32)
     print("activity", {k: v.shape for k, v in act.items()}, "pad_bins", pad, "pathway", next(iter(pw.values())).shape, flush=True)
-    f = save_predictions(str(run / "ircb_preds.h5"), act, pathways=pw, timing="received", pathway_weights=pww)
+    h5File = h5py.File; h5py.File = functools.partial(h5File, libver="latest")   # weights can exceed the old format's 64 KB attribute limit
+    try:
+        f = save_predictions(str(run / "ircb_preds.h5"), act, pathways=pw, timing="received", pathway_weights=pww)
+    finally:
+        h5py.File = h5File
     sc = {f"{s.name}|{s.metric}": float(s.value) for s in evaluate_file(str(test_h5), f, EvalOptions(content_tests=True))}
     json.dump(dict(scores=sc, checkpoint=ck.name, epoch=sd.get("epoch"), pad_bins=pad), open(run / "ircb_scores.json", "w"), indent=1)
     for k in ["all|activity r2", "communication|communication fidelity", "communication|communication specificity",
