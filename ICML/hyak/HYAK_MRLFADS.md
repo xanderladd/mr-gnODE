@@ -2,13 +2,13 @@
 
 You are a Claude agent on UW Hyak (klone, user `aladd38`). Your job is to train the **official MR-LFADS** on 5
 IRCB-26 Gaussian tasks and score each fit with **IRCB's official evaluator**, so it can be compared with MR-gnODE,
-RRR and mp-srSLDS. Everything you need is in this repo (branch `icml`). No design decisions are left to you.
+RRR and mp-srSLDS. Everything you need is in this repo (branch `ICML`). No design decisions are left to you.
 
 ## Approved (do these without asking)
 1. Clone and set up:
    ```bash
    mkdir -p /gscratch/stf/aladd38/mrgnode && cd /gscratch/stf/aladd38/mrgnode
-   git clone -b icml <this repo's URL> mr-gnODE
+   git clone -b ICML https://github.com/xanderladd/mr-gnODE.git mr-gnODE
    bash mr-gnODE/ICML/hyak/setup_mrlfads.sh        # login node, ~15 min: code @ pinned commits, uv env, data (~2 GB)
    ```
 2. Smoke test, one job of 2 epochs (it checks the GPU, `torch.compile`, checkpointing and the exporter):
