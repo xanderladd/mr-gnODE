@@ -35,13 +35,22 @@ ModelCheckpoint._link_checkpoint = staticmethod(lambda trainer, filepath, linkpa
 # The authors skip a batch whose loss is NaN (model.py: "Allowing algorithm to not error out", return None). That leaves no gradients,
 # and their torch 2.1.2 raises on clipping an empty list. So: nothing to clip -> no clipping, the batch is skipped as intended, and logged.
 clip_value_ = torch.nn.utils.clip_grad_value_
-n_skipped = 0
+# --skip-bad-grads (delayed_memory only, NOT in the authors' code): a finite loss can still give NaN/inf gradients; one such step turns the
+# weights NaN for good (2 of 3 delayed_memory restarts). With the flag that batch is skipped too: no weight or optimizer update, and logged.
+n_skipped = n_bad_grad = 0
+skip_bad_grads = False
 def clip_grad_value_(parameters, clip_value, **kw):
-    global n_skipped
+    global n_skipped, n_bad_grad
     parameters = [parameters] if isinstance(parameters, torch.Tensor) else list(parameters)
     if all(p.grad is None for p in parameters):
         n_skipped += 1
         print(f"[skip] NaN loss, batch skipped ({n_skipped} since this start)", flush=True)
+        return
+    if skip_bad_grads and not torch.stack([p.grad.isfinite().all() for p in parameters if p.grad is not None]).all():
+        n_bad_grad += 1
+        print(f"[skip-grad] NaN/inf gradient, batch skipped ({n_bad_grad} since this start)", flush=True)
+        for p in parameters:
+            p.grad = None
         return
     clip_value_(parameters, clip_value, **kw)
 torch.nn.utils.clip_grad_value_ = clip_grad_value_
@@ -52,7 +61,9 @@ ap.add_argument("--name", required=True)
 ap.add_argument("--seed", type=int, default=None, help="overrides the config seed (42)")
 ap.add_argument("--epochs", type=int, default=None)
 ap.add_argument("--set", nargs="*", default=[])
+ap.add_argument("--skip-bad-grads", action="store_true", help="skip batches with NaN/inf gradients (see above)")
 a = ap.parse_args()
+skip_bad_grads = a.skip_bad_grads
 
 out = ROOT / "runs" / "mrlfads" / a.name
 out.mkdir(parents=True, exist_ok=True)

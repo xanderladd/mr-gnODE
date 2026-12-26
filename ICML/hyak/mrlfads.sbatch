@@ -24,6 +24,7 @@ NAME=${PREFIX:-mrlfads}_${TASKS[$k]}_s$s
 echo "[job $SLURM_JOB_ID.$i] $(hostname) $(date) :: ${TASKS[$k]} seed $s -> $MRG_ROOT/runs/mrlfads/$NAME"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 cd $REPO/ICML/mrlfads_bench
-$PY run_mrlfads.py --cfg ${CFGS[$k]} --name $NAME --seed $((42 + s)) --epochs ${EPOCHS:-350} && \
+EXTRA=""; [ $k -eq 0 ] && EXTRA="--skip-bad-grads"   # delayed_memory diverges without it (2 of 3 restarts); see run_mrlfads.py
+$PY run_mrlfads.py --cfg ${CFGS[$k]} --name $NAME --seed $((42 + s)) --epochs ${EPOCHS:-350} $EXTRA && \
   $PY export_ircb.py $MRG_ROOT/runs/mrlfads/$NAME
 rc=$?; echo "[job] exit $rc at $(date)"; exit $rc   # pass failures on to Slurm
