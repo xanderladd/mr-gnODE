@@ -16,7 +16,8 @@ import h5py
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from paths import SYNTH
 
-IRCB = "D:/mr-gnODE/ICML/data/ircb"
+from paths import DATA_ROOT
+IRCB = os.path.join(DATA_ROOT, "data", "ircb")
 
 
 def short(p):

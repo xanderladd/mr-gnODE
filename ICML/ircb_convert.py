@@ -13,8 +13,9 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import synth
 
-IRCB = "D:/mr-gnODE/ICML/external/IRCB-26"
-DATA = "D:/mr-gnODE/ICML/data/ircb"
+from paths import DATA_ROOT
+IRCB = os.path.join(DATA_ROOT, "external", "IRCB-26")
+DATA = os.path.join(DATA_ROOT, "data", "ircb")
 FOLDERS = {"delayed_memory": "ircb_delayed_memory_gaussian", "relay_decision": "ircb_relay_decision_gaussian",
            "cts_dm_1": "ircb_cognitive_task_suite_dm_1_network_1_gaussian",
            "cts_ctxt_dm_1": "ircb_cognitive_task_suite_ctxt_dm_1_network_1_gaussian",

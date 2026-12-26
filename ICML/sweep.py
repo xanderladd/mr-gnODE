@@ -361,6 +361,16 @@ GRIDS["chen_explore3"] = [dict(data=d + "_ti", seed=0, label=f"ti_lag1_bu{bu}_sh
                                extra=GRIDS["chen_explore2"][0]["extra"] + ["--beta_u", str(bu)])
                           for d in CHEN_EXPLORE for bu in (3, 10)]
 
+# Track A (2026-12-25, Hyak): IRCB under FROZEN_RULE v2 (hidden 128) on all 5 gaussian tasks.
+#   ircb_v2       10 restarts per arm (rule v2 uses s0-4; s0-9 gives the 10-restart variant), default epoch budget
+#   ircb_v2_long  5 restarts per arm, MR-LFADS's 350-epoch budget without early stopping (one change: training length)
+IRCB_ALL = ["ircb_delayed_memory", "ircb_cts_dm_1", "ircb_cts_ctxt_dm_1", "ircb_cts_dly_go", "ircb_cts_dms"]
+ARMS_I = [("closed_sh0_h128", ["--u_shared", "0"]), ("closedsc_sh2_h128", ["--u_shared", "2", "--s_enc", "closed"])]
+GRIDS["ircb_v2"] = [dict(data=d, seed=s, label=lab, extra=IC + ex + ["--hidden", "128"])
+                    for s in range(10) for d in IRCB_ALL for lab, ex in ARMS_I]
+GRIDS["ircb_v2_long"] = [dict(data=d, seed=s, label=lab + "_long", extra=IC + ex + ["--hidden", "128", "--epochs", "350", "--patience", "350"])
+                         for s in range(5) for d in IRCB_ALL for lab, ex in ARMS_I]
+
 
 def run_name(tag, j):
     if "label" in j:
@@ -379,8 +389,10 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("grid")
     ap.add_argument("--jobs", type=int, default=3)
+    ap.add_argument("--shard", default="0/1", help="i/n: run every n-th job starting at i (one Slurm array task each)")
     a = ap.parse_args()
-    jobs = [j for j in GRIDS[a.grid] if not os.path.exists(os.path.join(RUNS, run_name(a.grid, j), "metrics.json"))]
+    si, sn = map(int, a.shard.split("/"))
+    jobs = [j for j in GRIDS[a.grid][si::sn] if not os.path.exists(os.path.join(RUNS, run_name(a.grid, j), "metrics.json"))]
     logdir = os.path.join(RUNS, f"{a.grid}_logs"); os.makedirs(logdir, exist_ok=True)
     print(f"{len(jobs)} jobs to run ({len(GRIDS[a.grid]) - len(jobs)} already done), {a.jobs} in parallel", flush=True)
     running, done, t0 = [], 0, time.time()

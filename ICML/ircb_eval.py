@@ -21,6 +21,7 @@ from occam_select import per_trial
 
 Z = 1.5
 ARMS = ("closed_sh0", "closedsc_sh2")
+PREFIX, NSEED = "*", 99
 
 
 def ircb():
@@ -67,8 +68,8 @@ def main(tasks):
         d = synth.load(f"ircb_{task}")
         out = {}
         for arm in ARMS:
-            for rd in sorted(glob.glob(os.path.join(RUNS, f"*_ircb_{task}_{arm}_s*"))):
-                if not os.path.exists(os.path.join(rd, "metrics.json")):
+            for rd in sorted(glob.glob(os.path.join(RUNS, f"{PREFIX}_ircb_{task}_{arm}_s*"))):
+                if not os.path.exists(os.path.join(rd, "metrics.json")) or int(rd.rsplit("_s", 1)[1]) >= NSEED:
                     continue
                 cache = os.path.join(rd, "ircb_scores.json")
                 if os.path.exists(cache):
@@ -83,8 +84,10 @@ def main(tasks):
             se = np.sqrt(a.var(ddof=1) / len(a) + b.var(ddof=1) / len(b))
             z = (a.mean() - b.mean()) / se
             pick = ARMS[1] if z > Z else ARMS[0]
+            best = min(out[pick], key=lambda k: out[pick][k]["nelbo"])          # FROZEN_RULE v2: lowest test -ELBO restart
             out["occam"] = dict(d_elbo=float(a.mean() - b.mean()), se=float(se), z=float(z), pick=pick,
-                                n=[len(a), len(b)])
+                                n=[len(a), len(b)], best_run=best, best_scores=out[pick][best]["scores"])
+            print(f"{task}: rule v2 reports {best}")
             print(f"{task}: shared better by {a.mean() - b.mean():+.2f} +- {se:.2f} nats/trial (z {z:+.2f}) -> {pick}")
             keys = sorted({k for r in out[pick].values() for k in r["scores"]["m"]})
             for v in ("m", "e"):
@@ -92,11 +95,17 @@ def main(tasks):
                     if any(w in k for w in ("effectome", "communication", "r2", "lag", "decision", "stimulus")):
                         vals = [r["scores"][v].get(k, np.nan) for r in out[pick].values()]
                         print(f"  [{v}] {k:55s} {np.nanmean(vals):+.3f}  {[round(x, 3) for x in vals]}")
-        json.dump(out, open(os.path.join(RUNS, f"ircb_eval_{task}{ARMS[0][len('closed_sh0'):]}.json"), "w"), indent=1)
+        tag = ("" if PREFIX == "*" else "_" + PREFIX) + ("" if NSEED >= 99 else f"_n{NSEED}")
+        json.dump(out, open(os.path.join(RUNS, f"ircb_eval_{task}{ARMS[0][len('closed_sh0'):]}{tag}.json"), "w"), indent=1)
 
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    PREFIX, NSEED = "*", 99
+    if "--prefix" in args:            # e.g. --prefix ircb_v2 (the sweep grid name)
+        i = args.index("--prefix"); PREFIX = args[i + 1]; del args[i:i + 2]
+    if "--seeds" in args:             # only restarts s0 .. s(N-1)
+        i = args.index("--seeds"); NSEED = int(args[i + 1]); del args[i:i + 2]
     if "--suffix" in args:            # e.g. --suffix _d128 -> arms closed_sh0_d128 / closedsc_sh2_d128
         i = args.index("--suffix"); suf = args[i + 1]; del args[i:i + 2]
         ARMS = tuple(x + suf for x in ARMS)
