@@ -1,7 +1,9 @@
 """Random-network ensemble evaluation (2026-12-24): the frozen toy procedure (2 arms x 5 restarts, keep the shared
 input only if Welch z > 1.5 on mean test -ELBO) on the 20 ens.py nets, against the true network's reliance and the
 baselines (Granger, RRR, tuned mp-srSLDS). Also the hidden-128 capacity test on the relay.
-  python ens_eval.py          -> runs/ens_eval.json, runs/ens_summary.png
+  python ens_eval.py          -> runs/ens_eval.json, runs/ens_summary.png       (rule v1: mean over restarts)
+  python ens_eval.py --v2     -> runs/ens128_eval.json, runs/ens128_summary.png (FROZEN_RULE.md v2: hidden 128,
+                                 reliance of the lowest test -ELBO restart in the kept arm)
 """
 import os, sys, json, glob, re
 import numpy as np
@@ -11,7 +13,9 @@ from ens import NETS, VARIANTS
 
 CEIL_LOGS = "D:/mr-gnODE/ICML/ceilings/logs"
 Z = 1.5
-ARMS = ("closed_lag2_sh0", "closedsc_lag2_sh2")
+V2 = "--v2" in sys.argv
+PREFIX = "ens128" if V2 else "ens"
+ARMS = ("closed_lag2_sh0_h128", "closedsc_lag2_sh2_h128") if V2 else ("closed_lag2_sh0", "closedsc_lag2_sh2")
 
 
 def truth(net):
@@ -52,7 +56,9 @@ def occam(net, prefix, arms, n_rest=5):
     se = np.sqrt(a.var(ddof=1) / len(a) + b.var(ddof=1) / len(b))
     z = float((a.mean() - b.mean()) / se)
     pick = arms[1] if z > Z else arms[0]
-    return dict(z=z, pick="shared" if pick == arms[1] else "messages", reliance=float(np.mean(rel[pick])),
+    best = float(rel[pick][int(np.argmin(v[pick]))])
+    return dict(z=z, pick="shared" if pick == arms[1] else "messages",
+                reliance=best if V2 else float(np.mean(rel[pick])), rel_best=best, rel_mean=float(np.mean(rel[pick])),
                 rel_restarts=rel[pick], rel_messages=float(np.mean(rel[arms[0]])), rel_shared=float(np.mean(rel[arms[1]])),
                 n=[len(a), len(b)])
 
@@ -129,15 +135,16 @@ def plot(res):
     c.set_title("C  networks with communication", loc="left", fontsize=10); c.legend(frameon=False, fontsize=8)
     for x in ax:
         x.spines[["top", "right"]].set_visible(False); x.grid(axis="y", color="#eee", lw=0.6); x.set_axisbelow(True)
-    fig.tight_layout(); f = os.path.join(RUNS, "ens_summary.png"); fig.savefig(f, dpi=150); print("saved", f)
+    fig.tight_layout(); f = os.path.join(RUNS, f"{PREFIX}_summary.png"); fig.savefig(f, dpi=150); print("saved", f)
 
 
 def main():
-    score_runs("ens")
-    score_runs("fix_relay")
+    score_runs(PREFIX)
+    if not V2:
+        score_runs("fix_relay")
     B = baselines(); res = {}
     for n in NETS:
-        o = occam(n, "ens", ARMS)
+        o = occam(n, PREFIX, ARMS)
         r = res[n] = dict(truth=truth(n), ours=o["reliance"] if o else None, occam=o)
         b = B.get(n, {})
         if "mpslds" in b:
@@ -150,7 +157,7 @@ def main():
               f"mp-srSLDS {r.get('mpslds')}  Granger false {r.get('granger_false')}  RRR false {r.get('rrr_false')}", flush=True)
     rl = occam("relay_n05", "fix", ("closed_lag0_sh0_h128", "closedsc_lag0_sh2_h128"), n_rest=3)
     print("relay hidden 128:", rl)
-    json.dump(dict(nets=res, relay_h128=rl), open(os.path.join(RUNS, "ens_eval.json"), "w"), indent=1)
+    json.dump(dict(nets=res, relay_h128=rl), open(os.path.join(RUNS, f"{PREFIX}_eval.json"), "w"), indent=1)
     plot(res)
 
 
