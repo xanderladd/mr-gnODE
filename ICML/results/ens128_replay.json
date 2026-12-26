@@ -1,0 +1,322 @@
+{
+ "mrnn_ens21_common": {
+  "truth": 0.0,
+  "pick": "shared",
+  "closed_lag2_sh0_h128": {
+   "reinferred": 0.607436348994573,
+   "replayed": 0.6766305466492971,
+   "seed": 0
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": 0.19899963835875192,
+   "replayed": 0.5574233581622442,
+   "seed": 4
+  },
+  "ours_reinferred": 0.19899963835875192,
+  "ours_replayed": 0.5574233581622442
+ },
+ "mrnn_ens21_nocomm": {
+  "truth": 0.0,
+  "pick": "shared",
+  "closed_lag2_sh0_h128": {
+   "reinferred": 0.0006868839263916016,
+   "replayed": -0.0016210873921712239,
+   "seed": 1
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": -0.0026965836683909097,
+   "replayed": -0.0029732584953308105,
+   "seed": 4
+  },
+  "ours_reinferred": -0.0026965836683909097,
+  "ours_replayed": -0.0029732584953308105
+ },
+ "mrnn_ens21_chain": {
+  "truth": 0.6946285963058472,
+  "pick": "messages",
+  "closed_lag2_sh0_h128": {
+   "reinferred": 0.5451273396611214,
+   "replayed": 0.6304947510361671,
+   "seed": 4
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": 0.25684427469968796,
+   "replayed": 0.31507644802331924,
+   "seed": 3
+  },
+  "ours_reinferred": 0.5451273396611214,
+  "ours_replayed": 0.6304947510361671
+ },
+ "mrnn_ens21_comm": {
+  "truth": 0.7310725152492523,
+  "pick": "messages",
+  "closed_lag2_sh0_h128": {
+   "reinferred": 0.7073206678032875,
+   "replayed": 0.8126127496361732,
+   "seed": 1
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": 0.33602241426706314,
+   "replayed": 0.41069861501455307,
+   "seed": 2
+  },
+  "ours_reinferred": 0.7073206678032875,
+  "ours_replayed": 0.8126127496361732
+ },
+ "mrnn_ens22_common": {
+  "truth": 0.0,
+  "pick": "shared",
+  "closed_lag2_sh0_h128": {
+   "reinferred": 0.5739431182543436,
+   "replayed": 0.6042938828468323,
+   "seed": 1
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": 0.07784694929917653,
+   "replayed": 0.14844871064027151,
+   "seed": 4
+  },
+  "ours_reinferred": 0.07784694929917653,
+  "ours_replayed": 0.14844871064027151
+ },
+ "mrnn_ens22_nocomm": {
+  "truth": 0.0,
+  "pick": "shared",
+  "closed_lag2_sh0_h128": {
+   "reinferred": -0.00024349490801493326,
+   "replayed": 0.003233402967453003,
+   "seed": 3
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": 0.0009155372778574625,
+   "replayed": 0.0035606722036997476,
+   "seed": 2
+  },
+  "ours_reinferred": 0.0009155372778574625,
+  "ours_replayed": 0.0035606722036997476
+ },
+ "mrnn_ens22_chain": {
+  "truth": 0.9143948219716549,
+  "pick": "messages",
+  "closed_lag2_sh0_h128": {
+   "reinferred": 0.49675777554512024,
+   "replayed": 0.8221707344055176,
+   "seed": 3
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": 0.3234596624970436,
+   "replayed": 0.5862812176346779,
+   "seed": 2
+  },
+  "ours_reinferred": 0.49675777554512024,
+  "ours_replayed": 0.8221707344055176
+ },
+ "mrnn_ens22_comm": {
+  "truth": 0.9235480055212975,
+  "pick": "shared",
+  "closed_lag2_sh0_h128": {
+   "reinferred": 0.48965784534811974,
+   "replayed": 0.7731068842113018,
+   "seed": 3
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": 0.2729291468858719,
+   "replayed": 0.6259647756814957,
+   "seed": 3
+  },
+  "ours_reinferred": 0.2729291468858719,
+  "ours_replayed": 0.6259647756814957
+ },
+ "mrnn_ens23_common": {
+  "truth": 0.0,
+  "pick": "shared",
+  "closed_lag2_sh0_h128": {
+   "reinferred": 0.587175652384758,
+   "replayed": 0.6735771348079046,
+   "seed": 4
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": 0.12569167713324228,
+   "replayed": 0.5635688255230585,
+   "seed": 2
+  },
+  "ours_reinferred": 0.12569167713324228,
+  "ours_replayed": 0.5635688255230585
+ },
+ "mrnn_ens23_nocomm": {
+  "truth": 0.0,
+  "pick": "messages",
+  "closed_lag2_sh0_h128": {
+   "reinferred": -0.003148426612218221,
+   "replayed": -0.0032386879126230874,
+   "seed": 0
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": -0.003374199072519938,
+   "replayed": -0.0027795235315958657,
+   "seed": 0
+  },
+  "ours_reinferred": -0.003148426612218221,
+  "ours_replayed": -0.0032386879126230874
+ },
+ "mrnn_ens23_chain": {
+  "truth": 0.5074364989995956,
+  "pick": "shared",
+  "closed_lag2_sh0_h128": {
+   "reinferred": 0.38716552406549454,
+   "replayed": 0.5449559763073921,
+   "seed": 1
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": 0.16329685598611832,
+   "replayed": 0.26283999532461166,
+   "seed": 3
+  },
+  "ours_reinferred": 0.16329685598611832,
+  "ours_replayed": 0.26283999532461166
+ },
+ "mrnn_ens23_comm": {
+  "truth": 0.6391173303127289,
+  "pick": "messages",
+  "closed_lag2_sh0_h128": {
+   "reinferred": 0.6030678376555443,
+   "replayed": 0.8043940588831902,
+   "seed": 0
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": 0.18613938987255096,
+   "replayed": 0.3607434034347534,
+   "seed": 4
+  },
+  "ours_reinferred": 0.6030678376555443,
+  "ours_replayed": 0.8043940588831902
+ },
+ "mrnn_ens24_common": {
+  "truth": 0.0,
+  "pick": "shared",
+  "closed_lag2_sh0_h128": {
+   "reinferred": 0.5680363128582636,
+   "replayed": 0.5698317339022955,
+   "seed": 1
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": 0.016840820511182148,
+   "replayed": 0.024915069341659546,
+   "seed": 4
+  },
+  "ours_reinferred": 0.016840820511182148,
+  "ours_replayed": 0.024915069341659546
+ },
+ "mrnn_ens24_nocomm": {
+  "truth": 0.0,
+  "pick": "shared",
+  "closed_lag2_sh0_h128": {
+   "reinferred": -0.0030803382396698,
+   "replayed": -0.003425161043802897,
+   "seed": 2
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": 0.002079268296559652,
+   "replayed": -0.00030424197514851886,
+   "seed": 3
+  },
+  "ours_reinferred": 0.002079268296559652,
+  "ours_replayed": -0.00030424197514851886
+ },
+ "mrnn_ens24_chain": {
+  "truth": 0.7784010469913483,
+  "pick": "messages",
+  "closed_lag2_sh0_h128": {
+   "reinferred": 0.6379396989941597,
+   "replayed": 0.7089817300438881,
+   "seed": 1
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": 0.34757188707590103,
+   "replayed": 0.37066248804330826,
+   "seed": 1
+  },
+  "ours_reinferred": 0.6379396989941597,
+  "ours_replayed": 0.7089817300438881
+ },
+ "mrnn_ens24_comm": {
+  "truth": 0.868477538228035,
+  "pick": "messages",
+  "closed_lag2_sh0_h128": {
+   "reinferred": 0.8223193809390068,
+   "replayed": 0.879118911921978,
+   "seed": 2
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": 0.387227363884449,
+   "replayed": 0.4350258484482765,
+   "seed": 0
+  },
+  "ours_reinferred": 0.8223193809390068,
+  "ours_replayed": 0.879118911921978
+ },
+ "mrnn_ens25_common": {
+  "truth": 0.0,
+  "pick": "shared",
+  "closed_lag2_sh0_h128": {
+   "reinferred": 0.494805912176768,
+   "replayed": 0.49442330996195477,
+   "seed": 3
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": 0.004533310731252034,
+   "replayed": 0.0048741598924001055,
+   "seed": 4
+  },
+  "ours_reinferred": 0.004533310731252034,
+  "ours_replayed": 0.0048741598924001055
+ },
+ "mrnn_ens25_nocomm": {
+  "truth": 0.0,
+  "pick": "shared",
+  "closed_lag2_sh0_h128": {
+   "reinferred": -0.0028465986251831055,
+   "replayed": -0.0029711524645487466,
+   "seed": 4
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": -0.00405612587928772,
+   "replayed": -0.0043032169342041016,
+   "seed": 3
+  },
+  "ours_reinferred": -0.00405612587928772,
+  "ours_replayed": -0.0043032169342041016
+ },
+ "mrnn_ens25_chain": {
+  "truth": 0.7519481554627419,
+  "pick": "messages",
+  "closed_lag2_sh0_h128": {
+   "reinferred": 0.3138844147324562,
+   "replayed": 0.6182429268956184,
+   "seed": 0
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": 0.34014809131622314,
+   "replayed": 0.538152277469635,
+   "seed": 4
+  },
+  "ours_reinferred": 0.3138844147324562,
+  "ours_replayed": 0.6182429268956184
+ },
+ "mrnn_ens25_comm": {
+  "truth": 0.7341942936182022,
+  "pick": "messages",
+  "closed_lag2_sh0_h128": {
+   "reinferred": 0.35810383409261703,
+   "replayed": 0.6174099966883659,
+   "seed": 1
+  },
+  "closedsc_lag2_sh2_h128": {
+   "reinferred": 0.31419727951288223,
+   "replayed": 0.5737132653594017,
+   "seed": 0
+  },
+  "ours_reinferred": 0.35810383409261703,
+  "ours_replayed": 0.6174099966883659
+ }
+}
