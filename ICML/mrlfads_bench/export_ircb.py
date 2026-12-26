@@ -47,6 +47,9 @@ def main():
     for ar in names:
         area = model.areas[ar]
         y = area.output_dist.compute_means(area.output_dist.unbind(model.outputs[ar][0])).detach().cpu().numpy()
+        hn = model.hparams.hn_indices              # neurons the authors hold out of the reconstruction loss; a separate trained head predicts them (model.preds)
+        if len(hn) > 0:
+            y[..., list(hn[ar][0])] = area.output_dist.compute_means(area.output_dist.unbind(model.preds[ar][0])).detach().cpu().numpy()
         act[ar] = y
     Tg = next(iter(act.values())).shape[1]
     pad = T - Tg
